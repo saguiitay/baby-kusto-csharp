@@ -6,6 +6,10 @@
 BabyKusto is a self-contained execution engine for the [Kusto Query Language](https://learn.microsoft.com/en-us/azure/data-explorer/kusto/query/) (KQL).
 
 
+## Try KQL locally with Agent KQL
+
+[Agent KQL quickstart](samples/Sample.AgentCli/README.md): run a real KQL query with a .NET tool and bundled data. No Azure account, service, or credentials required for the demo. Includes a [Copilot skill](.github/skills/agent-kql/SKILL.md) and imports for CSV, TSV, JSON Lines, and flat JSON exports.
+
 ## How to use
 
 1. Evaluate a simple query:

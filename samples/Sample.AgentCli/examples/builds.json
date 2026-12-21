@@ -1,0 +1,12 @@
+{
+  "columns": [
+    {"name":"pipeline","type":"string"}, {"name":"branch","type":"string"},
+    {"name":"durationSeconds","type":"long"}, {"name":"succeeded","type":"bool"}
+  ],
+  "rows": [
+    ["test","main",81,true], ["test","main",104,true], ["test","pr",146,false],
+    ["test","pr",51,false], ["compile","main",38,true], ["compile","pr",42,false],
+    ["lint","main",12,true], ["lint","pr",18,true]
+  ],
+  "metadata":{"source":"bundled synthetic example","grain":"one row per build"}
+}

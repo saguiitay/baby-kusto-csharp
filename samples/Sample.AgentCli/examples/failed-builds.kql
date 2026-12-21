@@ -1,0 +1,4 @@
+Builds
+| where succeeded == false
+| summarize failures=count(), avgSeconds=avg(durationSeconds) by pipeline
+| order by failures desc

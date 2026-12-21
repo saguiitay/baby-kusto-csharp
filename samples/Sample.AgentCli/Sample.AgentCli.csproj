@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>agent-kql</ToolCommandName>
+    <PackageId>SaguiItay.AgentKql</PackageId>
+    <Version>0.1.0-preview</Version>
+    <Description>Read-only KQL over explicitly collected data snapshots for agents.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <NuGetAudit>true</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <EmbeddedResource Include="examples/builds.json" LogicalName="Builds.json" />
+    <EmbeddedResource Include="examples/failed-builds.kql" LogicalName="FailedBuilds.kql" />
+    <ProjectReference Include="../../src/BabyKusto.Core/BabyKusto.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,4 @@
+[
+  { "name": "Status", "type": "string" },
+  { "name": "DurationMs", "type": "long" }
+]
