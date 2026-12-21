@@ -19,6 +19,6 @@
     <None Include="../../opensource/modified/t-digest-csharp/OPENSOURCE.TXT" Pack="true" PackagePath="licenses/t-digest-csharp/" />
     <EmbeddedResource Include="examples/builds.json" LogicalName="Builds.json" />
     <EmbeddedResource Include="examples/failed-builds.kql" LogicalName="FailedBuilds.kql" />
-    <ProjectReference Include="../../src/BabyKusto.Core/BabyKusto.Core.csproj" />
+    <ProjectReference Include="../BabyKusto.Core/BabyKusto.Core.csproj" />
   </ItemGroup>
 </Project>

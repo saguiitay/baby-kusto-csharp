@@ -23,9 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\BabyKusto.Core\BabyKusto.Core.csproj" />
-    <ProjectReference Include="..\..\src\BabyKusto.Server\BabyKusto.Server.csproj" />
     <Compile Include="..\BabyKusto.Core.Tests\**\*.cs" Exclude="..\BabyKusto.Core.Tests\obj\**;..\BabyKusto.Core.Tests\bin\**" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="..\BabyKusto.Server.Tests\**\*.cs" Exclude="..\BabyKusto.Server.Tests\obj\**;..\BabyKusto.Server.Tests\bin\**" Link="Server\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\opensource\modified\t-digest-csharp\TDigest.Tests\*.cs" Link="TDigest\%(Filename)%(Extension)" />
   </ItemGroup>
 

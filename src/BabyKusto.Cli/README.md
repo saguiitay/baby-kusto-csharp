@@ -7,7 +7,7 @@ Learn and use **Kusto Query Language (KQL)** over data you can inspect locally. 
 With a .NET 10 SDK installed, build and install the local preview package from this directory:
 
 ```sh
-cd samples/Sample.AgentCli
+cd src/BabyKusto.Cli
 dotnet pack -c Release -o ./bin/packages
 dotnet tool install --tool-path ./bin/tools --add-source ./bin/packages SaguiItay.AgentKql --version 0.1.1-preview
 ./bin/tools/agent-kql demo

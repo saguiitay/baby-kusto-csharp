@@ -1,5 +1,4 @@
-[![NuGet Gallery | BabyKusto.Server](https://img.shields.io/nuget/vpre/BabyKusto.Core?label=BabyKusto.Core&style=plastic)](https://www.nuget.org/packages/BabyKusto.Core)
-[![NuGet Gallery | BabyKusto.Server](https://img.shields.io/nuget/vpre/BabyKusto.Server?label=BabyKusto.Server&style=plastic)](https://www.nuget.org/packages/BabyKusto.Server)
+[![Upstream NuGet | BabyKusto.Core](https://img.shields.io/nuget/vpre/BabyKusto.Core?label=BabyKusto.Core&style=plastic)](https://www.nuget.org/packages/BabyKusto.Core)
 
 # BabyKusto
 
@@ -8,7 +7,7 @@ BabyKusto is a self-contained execution engine for the [Kusto Query Language](ht
 
 ## Try KQL locally with Agent KQL
 
-[Agent KQL quickstart](samples/Sample.AgentCli/README.md): run a real KQL query with a .NET tool and bundled data. No Azure account, service, or credentials required for the demo. Includes a [Copilot skill](.github/skills/agent-kql/SKILL.md) and imports for CSV, TSV, JSON Lines, and flat JSON exports.
+[Agent KQL quickstart](src/BabyKusto.Cli/README.md): run a real KQL query with a .NET tool and bundled data. No Azure account, service, or credentials required for the demo. Includes a [Copilot skill](.github/skills/agent-kql/SKILL.md) and imports for CSV, TSV, JSON Lines, and flat JSON exports.
 
 ## Build from source
 
@@ -41,14 +40,13 @@ Install the .NET 10 SDK. Run `dotnet build BabyKusto.sln -c Release` and `dotnet
 
 3. Use the Agent KQL CLI for local data and scripts.
 
-   Run the [Agent KQL quickstart](samples/Sample.AgentCli/README.md) for a no-account demo and local process, performance, and file snapshots. The older HelloWorld, ProcessesCli, and ProcessesServer sources remain in `samples/` as optional reference examples, not separate maintained projects in the solution. See [running an original sample](samples/README.md) if you need one.
+   Run the [Agent KQL quickstart](src/BabyKusto.Cli/README.md) for a no-account demo and local process, performance, and file snapshots. The older HelloWorld and ProcessesCli sources remain in `samples/` as optional reference examples, not separate maintained projects in the solution. See [running an original sample](samples/README.md) if you need one.
 
 ## Repository layout
 
 - `src/BabyKusto.Core`: KQL engine, with the vendored t-digest implementation compiled into the same assembly.
-- `src/BabyKusto.Server`: optional Kusto REST protocol library.
-- `samples/Sample.AgentCli`: the `agent-kql` .NET tool and main end-user entry point.
-- `test/BabyKusto.Tests`: all existing engine, server and t-digest regression tests in a single project.
+- `src/BabyKusto.Cli`: the `agent-kql` .NET tool and main end-user entry point.
+- `test/BabyKusto.Tests`: all existing engine and t-digest regression tests in a single project.
 
 All projects target .NET 10. The optional source examples can be restored separately without enlarging the maintained solution.
 

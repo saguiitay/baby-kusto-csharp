@@ -34,4 +34,3 @@ packages/
 # Locally restored example project manifests
 /samples/Sample.HelloWorld/Sample.HelloWorld.csproj
 /samples/Sample.ProcessesCli/Sample.ProcessesCli.csproj
-/samples/Sample.ProcessesServer/Sample.ProcessesServer.csproj
