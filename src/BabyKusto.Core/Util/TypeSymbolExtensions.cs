@@ -7,7 +7,7 @@ namespace BabyKusto.Core.Extensions
 {
     internal static class TypeSymbolExtensions
     {
-#if NETSTANDARD2_1_OR_GREATER
+#if NETSTANDARD2_1_OR_GREATER || NET5_0_OR_GREATER
         [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull("type")]
 #endif
         internal static TypeSymbol? Simplify(this TypeSymbol? type)

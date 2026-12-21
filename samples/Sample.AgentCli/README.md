@@ -4,15 +4,17 @@ Learn and use **Kusto Query Language (KQL)** over data you can inspect locally. 
 
 ## First query (no accounts)
 
-With a .NET 8 SDK installed, build and install the local preview package from this directory:
+With a .NET 10 SDK installed, build and install the local preview package from this directory:
 
 ```sh
 cd samples/Sample.AgentCli
 dotnet pack -c Release -o ./bin/packages
-dotnet tool install --tool-path ./bin/tools --add-source ./bin/packages SaguiItay.AgentKql --version 0.1.0-preview
+dotnet tool install --tool-path ./bin/tools --add-source ./bin/packages SaguiItay.AgentKql --version 0.1.1-preview
 ./bin/tools/agent-kql demo
 ./bin/tools/agent-kql query examples/failed-builds.kql Builds=examples/builds.json
 ```
+
+If the previous local preview is installed, use `dotnet tool update` with the same arguments instead of `install`.
 
 On Windows use `bin\tools\agent-kql.exe`. Building/restoring the package may contact NuGet. The installed demo has no network or credential requirement. The query uses `where` to select failed builds, `summarize` to count by pipeline, and `order by` to rank them. Expect two failures for **test** and one for **compile**. The demo prints the exact query and results as JSON.
 

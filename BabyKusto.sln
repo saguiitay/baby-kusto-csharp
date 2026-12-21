@@ -31,6 +31,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "TDigest", "opensource\modif
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "TDigest.Tests", "opensource\modified\t-digest-csharp\TDigest.Tests\TDigest.Tests.csproj", "{371F28EC-CD94-473F-98E3-9DEA3CEC39EF}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Sample.AgentCli", "samples\Sample.AgentCli\Sample.AgentCli.csproj", "{BB0CF8BF-2215-4745-B53A-8970E2B043E0}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -73,6 +75,10 @@ Global
 		{371F28EC-CD94-473F-98E3-9DEA3CEC39EF}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{371F28EC-CD94-473F-98E3-9DEA3CEC39EF}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{371F28EC-CD94-473F-98E3-9DEA3CEC39EF}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BB0CF8BF-2215-4745-B53A-8970E2B043E0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BB0CF8BF-2215-4745-B53A-8970E2B043E0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BB0CF8BF-2215-4745-B53A-8970E2B043E0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BB0CF8BF-2215-4745-B53A-8970E2B043E0}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -88,6 +94,7 @@ Global
 		{1F7785B1-F2A1-4369-955C-29F2108CB56E} = {851A9199-2611-44DE-B54E-81269C5C5976}
 		{8617484B-EF13-46FA-8760-2BFD5BDDB39E} = {1F7785B1-F2A1-4369-955C-29F2108CB56E}
 		{371F28EC-CD94-473F-98E3-9DEA3CEC39EF} = {1F7785B1-F2A1-4369-955C-29F2108CB56E}
+		{BB0CF8BF-2215-4745-B53A-8970E2B043E0} = {48CD2752-9462-473A-8699-7AD8B146742F}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {2C5C9CC8-3EB2-4272-BBE5-637753D5E739}
