@@ -28,21 +28,7 @@ BabyKusto is a self-contained execution engine for the [Kusto Query Language](ht
    var result = engine.Evaluate("MyTable | count");
    ```
 
-3. Play with the samples
-
-   This repo ships with three ready-to-run samples that showcase BabyKusto in action.
-   
-   * [**Sample.HelloWorld**](https://github.com/davidnx/baby-kusto-csharp/tree/main/samples/Sample.HelloWorld): as simple as it gets, shows how to run a simple query.
-   
-   * [**Sample.ProcessesCli**](https://github.com/davidnx/baby-kusto-csharp/tree/main/samples/Sample.ProcessesCli): a command-line tool that lets you explore processes running on your machine using KQL. For example, find the process using the most memory with a query like this:
-     ```
-     Processes
-     | project name, memMB=workingSet/1024/1024
-     | order by memMB desc
-     | take 1
-     ```
-
-   * [**Sample.ProcessesServer**](https://github.com/davidnx/baby-kusto-csharp/tree/main/samples/Sample.ProcessesServer): an ASP .NET Core-based web server that implements the Kusto REST API and exposes the same table `Processes` as the `Sample.ProcessesCli` sample. You can connect to the local Kusto cluster using the official Kusto client (Azure Data Explorer).
+3. Run Agent KQL locally using the [CLI quickstart](https://github.com/saguiitay/baby-kusto-csharp/tree/main/src/BabyKusto.Cli). It runs KQL against explicitly selected snapshots without a server.
 
 ## How it works
 

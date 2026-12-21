@@ -1,10 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="FluentAssertions" Version="6.11.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
     <PackageReference Include="xunit" Version="2.4.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.4.5">
@@ -18,6 +22,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\TDigest\TDigest.csproj" />
+    <ProjectReference Include="..\..\src\BabyKusto.Core\BabyKusto.Core.csproj" />
+    <Compile Include="..\BabyKusto.Core.Tests\**\*.cs" Exclude="..\BabyKusto.Core.Tests\obj\**;..\BabyKusto.Core.Tests\bin\**" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\opensource\modified\t-digest-csharp\TDigest.Tests\*.cs" Link="TDigest\%(Filename)%(Extension)" />
   </ItemGroup>
+
 </Project>

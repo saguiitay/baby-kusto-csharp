@@ -11,7 +11,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AgentKql;
+namespace BabyKusto.Cli;
 
 public static class LocalSources
 {

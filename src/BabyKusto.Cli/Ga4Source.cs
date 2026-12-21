@@ -12,7 +12,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AgentKql;
+namespace BabyKusto.Cli;
 
 public static class Ga4Source
 {

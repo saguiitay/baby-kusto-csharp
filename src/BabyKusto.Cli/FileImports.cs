@@ -7,7 +7,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.VisualBasic.FileIO;
 
-namespace AgentKql;
+namespace BabyKusto.Cli;
 
 internal static class FileImports
 {

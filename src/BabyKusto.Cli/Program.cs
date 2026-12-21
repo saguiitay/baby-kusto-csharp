@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using AgentKql;
+using BabyKusto.Cli;
 using BabyKusto.Core;
 using BabyKusto.Core.Evaluation;
 using Kusto.Language.Symbols;
