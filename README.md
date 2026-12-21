@@ -39,21 +39,18 @@ Install the .NET 10 SDK. Run `dotnet build BabyKusto.sln -c Release` and `dotnet
    var result = engine.Evaluate("MyTable | count");
    ```
 
-3. Play with the samples
+3. Use the Agent KQL CLI for local data and scripts.
 
-   This repo ships with three ready-to-run samples that showcase BabyKusto in action.
-   
-   * [**Sample.HelloWorld**](./samples/Sample.HelloWorld): as simple as it gets, shows how to run a simple query.
-   
-   * [**Sample.ProcessesCli**](./samples/Sample.ProcessesCli): a command-line tool that lets you explore processes running on your machine using KQL. For example, find the process using the most memory with a query like this:
-     ```
-     Processes
-     | project name, memMB=workingSet/1024/1024
-     | order by memMB desc
-     | take 1
-     ```
+   Run the [Agent KQL quickstart](samples/Sample.AgentCli/README.md) for a no-account demo and local process, performance, and file snapshots. The older HelloWorld, ProcessesCli, and ProcessesServer sources remain in `samples/` as optional reference examples, not separate maintained projects in the solution. See [running an original sample](samples/README.md) if you need one.
 
-   * [**Sample.ProcessesServer**](./samples/Sample.ProcessesServer): an ASP .NET Core-based web server that implements the Kusto REST API and exposes the same table `Processes` as the `Sample.ProcessesCli` sample. You can connect to the local Kusto cluster using the official Kusto client (Azure Data Explorer).
+## Repository layout
+
+- `src/BabyKusto.Core`: KQL engine, with the vendored t-digest implementation compiled into the same assembly.
+- `src/BabyKusto.Server`: optional Kusto REST protocol library.
+- `samples/Sample.AgentCli`: the `agent-kql` .NET tool and main end-user entry point.
+- `test/BabyKusto.Tests`: all existing engine, server and t-digest regression tests in a single project.
+
+All projects target .NET 10. The optional source examples can be restored separately without enlarging the maintained solution.
 
 ## How it works
 

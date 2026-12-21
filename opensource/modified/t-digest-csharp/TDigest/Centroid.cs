@@ -1,3 +1,4 @@
+#nullable disable // Preserve the vendored project's original nullable context.
 using System;
 using System.Collections.Generic;
 using System.Threading;

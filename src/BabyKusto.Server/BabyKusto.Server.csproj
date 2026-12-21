@@ -29,7 +29,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="BabyKusto.Server.Tests" />
+    <InternalsVisibleTo Include="BabyKusto.Tests" />
   </ItemGroup>
 
   <ItemGroup>

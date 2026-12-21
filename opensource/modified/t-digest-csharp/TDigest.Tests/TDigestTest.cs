@@ -1,3 +1,4 @@
+#nullable disable // Preserve the vendored project's original nullable context.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -447,7 +448,8 @@ namespace TDigest.Tests {
             Assert.Equal(dist.CentroidCount(), dist2.CentroidCount());
 
             for (double q = 0; q < 1; q += 0.01) {
-                Assert.Equal(dist.Quantile(q), dist2.Quantile(q), 5);
+                // Compact serialization uses floats; compare absolute error, not rounded decimal bins.
+                Assert.InRange(Math.Abs(dist.Quantile(q) - dist2.Quantile(q)), 0, 0.00001);
             }
 
             using var ix2 = dist2.Centroids().GetEnumerator();
