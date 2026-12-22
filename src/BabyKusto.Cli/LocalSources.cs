@@ -94,6 +94,9 @@ public static class LocalSources
     private static Snapshot Files(string root, CancellationToken ct)
     {
         var workspace = Path.GetFullPath(Directory.GetCurrentDirectory());
+        // Only directories inside the workspace are checked; drive roots and the user's chosen cwd may carry Hidden/System flags.
+        var workspaceLength = Path.TrimEndingDirectorySeparator(workspace).Length;
+        bool BelowWorkspace(DirectoryInfo d) => Path.TrimEndingDirectorySeparator(d.FullName).Length > workspaceLength;
         var folder = Path.GetFullPath(root, workspace);
         var relative = Path.GetRelativePath(workspace, folder);
         if (Path.IsPathRooted(relative) || relative == ".." ||
@@ -101,7 +104,7 @@ public static class LocalSources
             throw new ArgumentException("The files source root must be within the current working directory.");
 
         var parent = new DirectoryInfo(folder);
-        for (DirectoryInfo? ancestor = parent; ancestor is not null; ancestor = ancestor.Parent)
+        for (DirectoryInfo? ancestor = parent; ancestor is not null && BelowWorkspace(ancestor); ancestor = ancestor.Parent)
         {
             if ((ancestor.Attributes & Excluded) != 0 || Sensitive(ancestor.Name))
                 throw new ArgumentException("The files root crosses a hidden, sensitive, or linked directory.");
@@ -119,7 +122,7 @@ public static class LocalSources
             var (directory, depth) = pending.Pop();
             try
             {
-                for (DirectoryInfo? ancestor = directory; ancestor is not null; ancestor = ancestor.Parent)
+                for (DirectoryInfo? ancestor = directory; ancestor is not null && BelowWorkspace(ancestor); ancestor = ancestor.Parent)
                 {
                     ancestor.Refresh();
                     if ((ancestor.Attributes & Excluded) != 0 || Sensitive(ancestor.Name))

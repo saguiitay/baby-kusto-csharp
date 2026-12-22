@@ -20,13 +20,24 @@ On Windows use `bin\tools\agent-kql.exe`. Building/restoring the package may con
 
 ## Use it from an agent
 
-This fork includes a [Copilot skill](../../.github/skills/agent-kql/SKILL.md). Open the checkout in your agent's workspace, expose the reviewed executable on its PATH, and ask “Show me a KQL query that ranks failures by pipeline, and explain each pipe.” The skill never installs anything or grants shell access. It also works as portable instructions for agents that support the SKILL.md convention.
+Agents are the primary users. One call answers one question: `run` collects the referenced source, runs the KQL in an isolated worker, prints JSON, and deletes its scratch data.
 
-`agent-kql describe` shows the CLI. `agent-kql describe snapshot.json` reports schema, row count and metadata without returning the rows. Use `query <query.kql> <TableName=snapshot.json>` to bind up to four snapshots. To add a data source, output JSON with `columns: [{name,type}]`, `rows: [[...]]`, and optional `metadata`. Types are `string`, `long`, `real`, `bool` and `datetime` (ISO 8601). Use ordinary KQL identifiers and make the dataset's grain explicit. A small working snapshot is in [examples](examples/).
+```sh
+agent-kql run "Processes | order by workingSetBytes desc | take 5 | project name, pid, workingSetBytes"
+agent-kql run "Perf | summarize cpu=max(cpuSeconds)-min(cpuSeconds) by pid, name | order by cpu desc | take 5"
+agent-kql run "Files | summarize n=count(), bytes=sum(sizeBytes)" Files=files:src
+agent-kql run "Jobs | where Status == 'failed' | count" Jobs=examples/jobs.csv
+```
+
+`Processes` and `Perf` bind automatically when referenced. Bind other tables as `Table=source`, where the source is `files:<workspace-subdirectory>`, a `.csv`/`.tsv`/`.jsonl`/`.ndjson`/`.json` file (schema inferred), a format-prefixed file (`csv:path`), or a snapshot. Failures return JSON with analyzer diagnostics and the bound table schemas, so an agent can fix the query without another discovery call. `agent-kql describe` lists the built-in table schemas and source forms.
+
+This fork includes a [Copilot skill](../../.github/skills/agent-kql/SKILL.md). Open the checkout in your agent's workspace, expose the reviewed executable on its PATH, and ask “Which processes used the most CPU in the last few seconds?” The skill never installs anything or grants shell access. It also works as portable instructions for agents that support the SKILL.md convention.
+
+`agent-kql describe snapshot.json` reports schema, row count and metadata without returning the rows. Use `query <query.kql> <TableName=snapshot.json>` to bind up to four saved snapshots. To add a data source, output JSON with `columns: [{name,type}]`, `rows: [[...]]`, and optional `metadata`. Types are `string`, `long`, `real`, `bool` and `datetime` (ISO 8601). Use ordinary KQL identifiers and make the dataset's grain explicit. A small working snapshot is in [examples](examples/).
 
 ## Query your own data without an account
 
-Import spreadsheet exports (**CSV** or **TSV**), structured log exports (**JSON Lines / NDJSON**), or **JSON arrays** (e.g. an API export). The tool only reads files you explicitly choose; it does not contact the originating service. Give it a JSON array of column definitions, such as `[{"name":"Status","type":"string"},{"name":"DurationMs","type":"long"}]`.
+Import spreadsheet exports (**CSV** or **TSV**), structured log exports (**JSON Lines / NDJSON**), or **JSON arrays** (e.g. an API export). The tool only reads files you explicitly choose; it does not contact the originating service. `run` infers the schema. To save a snapshot, use `import` with an optional schema, a JSON array of column definitions such as `[{"name":"Status","type":"string"},{"name":"DurationMs","type":"long"}]`.
 
 ```sh
 agent-kql import csv examples/jobs.csv examples/jobs-schema.json jobs.snapshot.json
@@ -34,7 +45,7 @@ agent-kql describe jobs.snapshot.json
 agent-kql query examples/slow-jobs.kql Jobs=jobs.snapshot.json
 ```
 
-Use exact column names. CSV/TSV needs a header and supports quoted fields; JSON/JSONL uses flat records with exactly the declared fields. Empty delimited non-string cells and JSON nulls are treated as null (BabyKusto represents missing strings as empty). Date-times require ISO 8601 with a time-zone offset, or a date alone interpreted at midnight UTC. An input exceeding 8 MiB or 10,000 rows fails rather than silently producing a partial result. The tool never overwrites an existing snapshot. Explicitly review both the source and the output location before reading potentially private data.
+Use exact column names. CSV/TSV needs a header and supports quoted fields. With a schema, JSON/JSONL records must have exactly the declared fields. Without one, missing fields become null, nested values become JSON strings, and non-identifier headers are renamed (reported in `metadata.renamedColumns`). Empty delimited non-string cells and JSON nulls are treated as null (BabyKusto represents missing strings as empty). Date-times require ISO 8601 with a time-zone offset, or a date alone interpreted at midnight UTC. An input exceeding 8 MiB or 10,000 rows fails rather than silently producing a partial result. The tool never overwrites an existing snapshot. Explicitly review both the source and the output location before reading potentially private data.
 
 ## Optional data sources
 
