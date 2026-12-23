@@ -88,6 +88,11 @@ namespace BabyKusto.Core.InternalRepresentation
             return this.DefaultVisit(node, context);
         }
 
+        public override TResult? VisitMvExpandOperator(IRMvExpandOperatorNode node, TContext context)
+        {
+            return this.DefaultVisit(node, context);
+        }
+
         public override TResult? VisitNameReference(IRNameReferenceNode node, TContext context)
         {
             return this.DefaultVisit(node, context);

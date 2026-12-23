@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using System;
 using System.Diagnostics;
 using BabyKusto.Core;
 using BabyKusto.Core.Evaluation;
@@ -3741,6 +3742,224 @@ Key:int; a:string; aIsNull:bool; aIsEmpty:bool; aLen:long
 
             // Act & Assert
             Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_Arrays_NullsAndEmpty()
+        {
+            // Arrange
+            string query = @"
+datatable(a:long, b:dynamic)
+[
+    1, dynamic([10, 20]),
+    2, dynamic([""x""]),
+    3, dynamic([]),
+    4, dynamic(null),
+    5, dynamic(7),
+]
+| mv-expand b
+";
+
+            string expected = @"
+a:long; b:dynamic
+------------------
+1; 10
+1; 20
+2; ""x""
+4; (null)
+5; 7
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_PropertyBags()
+        {
+            // Arrange
+            string query = @"
+datatable(a:long, b:dynamic)
+[
+    1, dynamic({""p1"": ""v1"", ""p2"": 2}),
+    2, dynamic({}),
+]
+| mv-expand b
+";
+
+            string expected = @"
+a:long; b:dynamic
+------------------
+1; {""p1"":""v1""}
+1; {""p2"":2}
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_PropertyBags_KindArray()
+        {
+            // Arrange
+            string query = @"
+datatable(b:dynamic)
+[
+    dynamic({""p1"": ""v1"", ""p2"": 2}),
+]
+| mv-expand kind=array b
+";
+
+            string expected = @"
+b:dynamic
+------------------
+[""p1"",""v1""]
+[""p2"",2]
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_NamedExpression_TypeOf_Limit_ItemIndex()
+        {
+            // Arrange
+            string query = @"
+datatable(a:string, d:dynamic)
+[
+    'r1', dynamic({""items"": [1, 2, ""three"", 4]}),
+    'r2', dynamic({""items"": [5]}),
+]
+| mv-expand with_itemindex=idx x = d.items to typeof(long) limit 3
+| project a, x, idx
+";
+
+            string expected = @"
+a:string; x:long; idx:long
+------------------
+r1; 1; 0
+r1; 2; 1
+r1; (null); 2
+r2; 5; 0
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_TypeOf_StringRealBoolDateTime()
+        {
+            // Arrange
+            string query = @"
+datatable(s:dynamic, r:dynamic, b:dynamic, t:dynamic)
+[
+    dynamic([""a"", 1]), dynamic([1.5, ""x""]), dynamic([true, 1]), dynamic([""2023-01-02T03:04:05Z"", 5]),
+]
+| mv-expand s to typeof(string), r to typeof(real), b to typeof(bool), t to typeof(datetime)
+";
+
+            string expected = @"
+s:string; r:real; b:bool; t:datetime
+------------------
+a; 1.5; True; 2023-01-02T03:04:05.0000000Z
+; (null); (null); (null)
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_MultipleColumns_Zipped()
+        {
+            // Arrange
+            string query = @"
+datatable(a:long, b:dynamic, c:dynamic)
+[
+    1, dynamic({""p1"": ""a"", ""p2"": ""b""}), dynamic([5, 4, 3]),
+]
+| mv-expand b, c
+";
+
+            string expected = @"
+a:long; b:dynamic; c:dynamic
+------------------
+1; {""p1"":""a""}; 5
+1; {""p2"":""b""}; 4
+1; (null); 3
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_ThenSummarize()
+        {
+            // Arrange
+            string query = @"
+datatable(k:string, v:dynamic)
+[
+    'a', dynamic([1, 2, 3]),
+    'b', dynamic([10]),
+    'a', dynamic([4]),
+]
+| mv-expand v to typeof(long)
+| summarize total=sum(v), n=count() by k
+";
+
+            string expected = @"
+k:string; total:long; n:long
+------------------
+a; 10; 4
+b; 10; 1
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_UnnamedPathExpression()
+        {
+            // Arrange
+            string query = @"
+datatable(d:dynamic)
+[
+    dynamic({""items"": [1, 2]}),
+]
+| mv-expand d.items
+| project d_items
+";
+
+            string expected = @"
+d_items:dynamic
+------------------
+1
+2
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void MvExpand_UnsupportedTypeOf_Throws()
+        {
+            // Arrange
+            string query = @"
+datatable(d:dynamic) [ dynamic([1]) ]
+| mv-expand d to typeof(guid)
+";
+
+            // Act
+            var engine = new BabyKustoEngine();
+            var act = () => ((TabularResult?)engine.Evaluate(query))!.Value.DumpToString();
+
+            // Assert
+            act.Should().Throw<NotSupportedException>().WithMessage("*typeof(guid)*");
         }
 
         private static void Test(string query, string expectedOutput)
