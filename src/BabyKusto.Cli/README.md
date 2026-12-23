@@ -63,6 +63,8 @@ Bind a table as `Table=source`. `Processes` and `Perf` bind automatically when a
 
 Inputs are streamed, so filters and aggregations work on files far larger than memory. For example, a 2-million-row, 82 MB CSV aggregates in about 11 seconds. Each source is limited to 5,000,000 rows and 4 GiB per file. Output is limited to 10,000 rows and 8 MiB. Hitting an input limit produces a warning, never a silent partial answer.
 
+BabyKusto is a subset of KQL. The `parse` operator and `x in (...)` aren't supported, and output columns can't be named `count`, `first` or `last`. Use `extract`, `==` / `or`, and names like `n` or `lastSeen` instead. On large inputs, prefer `top N by X` over `order by X | take N`: it keeps only N rows in memory.
+
 ## Sessions
 
 `load` stores named tables in `%LOCALAPPDATA%\agent-kql\sessions\<name>`; set `AGENT_KQL_HOME` to change the location.

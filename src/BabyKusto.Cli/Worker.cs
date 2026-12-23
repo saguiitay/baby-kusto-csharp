@@ -130,7 +130,7 @@ internal static class Worker
         {
             if (Environment.GetEnvironmentVariable("AGENT_KQL_DEBUG") == "1") Console.Error.WriteLine(ex);
             throw new ToolException(
-                "Query is valid KQL but failed in BabyKusto; it may use an unsupported operator or function (e.g. use 'order by X desc | take N' instead of 'top'). Simplify it.",
+                "Query is valid KQL but failed in BabyKusto; it may use an unsupported operator or function (e.g. 'parse' or 'x in (...)'). Simplify it.",
                 new { tables = schemas });
         }
 

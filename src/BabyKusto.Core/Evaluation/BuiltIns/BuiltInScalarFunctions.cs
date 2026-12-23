@@ -83,6 +83,8 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     new ScalarOverloadInfo(new StrcatFunctionImpl(), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String)));
 
             functions.Add(Functions.Strlen, new ScalarFunctionInfo(new ScalarOverloadInfo(new StrlenFunctionImpl(), ScalarTypes.Long, ScalarTypes.String)));
+            functions.Add(Functions.ToLower, new ScalarFunctionInfo(new ScalarOverloadInfo(new ToLowerFunctionImpl(), ScalarTypes.String, ScalarTypes.String)));
+            functions.Add(Functions.ToUpper, new ScalarFunctionInfo(new ScalarOverloadInfo(new ToUpperFunctionImpl(), ScalarTypes.String, ScalarTypes.String)));
 
             functions.Add(Functions.ReplaceString, new ScalarFunctionInfo(new ScalarOverloadInfo(new ReplaceStringFunctionImpl(), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String)));
 
@@ -106,6 +108,13 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
             functions.Add(Functions.Log2, new ScalarFunctionInfo(new ScalarOverloadInfo(new Log2FunctionImpl(), ScalarTypes.Real, ScalarTypes.Real)));
             functions.Add(Functions.Pow, new ScalarFunctionInfo(new ScalarOverloadInfo(new PowFunctionImpl(), ScalarTypes.Real, ScalarTypes.Real, ScalarTypes.Real)));
             functions.Add(Functions.Sqrt, new ScalarFunctionInfo(new ScalarOverloadInfo(new SqrtFunctionImpl(), ScalarTypes.Real, ScalarTypes.Real)));
+            functions.Add(Functions.Round, new ScalarFunctionInfo(
+                new ScalarOverloadInfo(new RoundIntFunctionImpl(), ScalarTypes.Int, ScalarTypes.Int),
+                new ScalarOverloadInfo(new RoundIntFunctionImpl(), ScalarTypes.Int, ScalarTypes.Int, ScalarTypes.Long),
+                new ScalarOverloadInfo(new RoundLongFunctionImpl(), ScalarTypes.Long, ScalarTypes.Long),
+                new ScalarOverloadInfo(new RoundLongFunctionImpl(), ScalarTypes.Long, ScalarTypes.Long, ScalarTypes.Long),
+                new ScalarOverloadInfo(new RoundRealFunctionImpl(), ScalarTypes.Real, ScalarTypes.Real),
+                new ScalarOverloadInfo(new RoundRealFunctionImpl(), ScalarTypes.Real, ScalarTypes.Real, ScalarTypes.Long)));
 
             functions.Add(Functions.DayOfWeek, new ScalarFunctionInfo(new ScalarOverloadInfo(new DayOfWeekFunctionImpl(), ScalarTypes.TimeSpan, ScalarTypes.DateTime)));
             functions.Add(Functions.DayOfMonth, new ScalarFunctionInfo(new ScalarOverloadInfo(new DayOfMonthFunctionImpl(), ScalarTypes.Int, ScalarTypes.DateTime)));

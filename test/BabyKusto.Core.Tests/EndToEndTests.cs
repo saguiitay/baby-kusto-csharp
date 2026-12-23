@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Linq;
 using BabyKusto.Core;
 using BabyKusto.Core.Evaluation;
 using BabyKusto.Core.Extensions;
@@ -338,6 +339,119 @@ a:real
 1.5
 3
 (null)
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void Top_DefaultsToDescendingWithNullsLast()
+        {
+            // Arrange
+            string query = @"
+datatable(a: long, b: string)
+[
+    3, 'c',
+    long(null), 'n',
+    5, 'e',
+    1, 'a',
+    5, 'e2',
+]
+| top 3 by a
+";
+
+            string expected = @"
+a:long; b:string
+------------------
+5; e
+5; e2
+3; c
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void Top_AscendingWithExpressionAndNullsFirst()
+        {
+            // Arrange
+            string query = @"
+datatable(a: long)
+[ 3, long(null), -5, 1 ]
+| top 2 by a * 2 asc nulls first
+";
+
+            string expected = @"
+a:long
+------------------
+(null)
+-5
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void Top_ZeroAndMoreThanAvailable()
+        {
+            Test("datatable(a: long) [ 1, 2 ] | top 0 by a", "a:long\n------------------");
+            Test("datatable(a: long) [ 1, 2 ] | top 10 by a", "a:long\n------------------\n2\n1");
+        }
+
+        [Fact]
+        public void Top_KeepsBestRowsAcrossCompactions()
+        {
+            // Arrange: enough rows to force several internal compactions of the top-N buffer.
+            var values = Enumerable.Range(0, 5000).Select(i => (i * 7919) % 5000);
+            string query = $"datatable(a: long) [ {string.Join(", ", values)} ] | top 3 by a";
+
+            string expected = @"
+a:long
+------------------
+4999
+4998
+4997
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void BuiltIns_round()
+        {
+            // Arrange
+            string query = @"
+print a = round(2.5), b = round(-2.5), c = round(3.14159, 2), d = round(1234.5, -2), e = round(1250, -2), f = round(-1249, -2), g = round(real(null))
+";
+
+            string expected = @"
+a:real; b:real; c:real; d:real; e:long; f:long; g:real
+------------------
+3; -3; 3.14; 1200; 1300; -1200; (null)
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void BuiltIns_tolower_toupper()
+        {
+            // Arrange
+            string query = @"
+datatable(s: string) [ 'MiXeD Case', '' ]
+| project lower = tolower(s), upper = toupper(s)
+";
+
+            string expected = @"
+lower:string; upper:string
+------------------
+mixed case; MIXED CASE
+; 
 ";
 
             // Act & Assert

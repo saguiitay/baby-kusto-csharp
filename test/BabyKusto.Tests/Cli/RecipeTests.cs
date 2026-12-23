@@ -17,7 +17,7 @@ public class RecipeTests
     public void Expand_PutsOnlyValidatedIntegersIntoKql()
     {
         var request = Recipes.Expand("largest-files", new Dictionary<string, string> { ["dir"] = "src", ["top"] = "7" });
-        request.Query.Should().EndWith("take 7 | project relativePath, sizeBytes, lastModified");
+        request.Query.Should().Be("Files | top 7 by sizeBytes desc | project relativePath, sizeBytes, lastModified");
         request.Bindings.Should().ContainSingle().Which.Should().Be(new Binding("Files", "files:src"));
     }
 

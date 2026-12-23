@@ -121,7 +121,7 @@ internal sealed class McpServer
         [
             Tool("kql_query",
                 $"Run a KQL query over local data and return JSON rows. Processes and Perf bind automatically when referenced ({auto}); session tables (kql_load) bind by name; bind anything else via 'tables'.\nSources:\n{sources}\n" +
-                "BabyKusto supports common operators (where, project, extend, summarize, join, union, order by, take, mv-expand, count, distinct) but not every KQL feature; 'top' is unsupported (use order by ... | take N). On errors, the response lists analyzer diagnostics and table schemas.",
+                "BabyKusto supports common operators (where, project, extend, summarize, join, union, order by, take, top, mv-expand, count, distinct) but not every KQL feature; 'parse' and 'x in (...)' are unsupported. On errors, the response lists analyzer diagnostics and table schemas.",
                 new JsonObject
                 {
                     ["query"] = new JsonObject { ["type"] = "string", ["description"] = "One tabular KQL query." },
