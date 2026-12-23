@@ -1,55 +1,85 @@
 # Agent KQL
 
-Learn and use **Kusto Query Language (KQL)** over data you can inspect locally. This is a small, packable .NET tool powered by BabyKusto, not Microsoft ADX, a cloud service, or a general KQL compatibility claim.
+**Agent KQL** (`agent-kql`) gives coding agents a read-only engine for local data, queried with **Kusto Query Language (KQL)**. It handles data that's too big, too messy, or too scattered to read into an agent's context. It collects or streams the data, runs the query in an isolated worker, and returns compact JSON. Each result includes **warnings** whenever coverage is incomplete. It runs on BabyKusto, a local KQL engine; it is not Azure Data Explorer and doesn't support every KQL feature.
 
-## First query (no accounts)
+## Install
 
-With a .NET 10 SDK installed, build and install the local preview package from this directory:
+With a .NET 10 SDK installed:
 
 ```sh
 cd src/BabyKusto.Cli
 dotnet pack -c Release -o ./bin/packages
-dotnet tool install --tool-path ./bin/tools --add-source ./bin/packages SaguiItay.AgentKql --version 0.1.1-preview
+dotnet tool install --tool-path ./bin/tools --add-source ./bin/packages SaguiItay.AgentKql --version 0.2.0-preview
 ./bin/tools/agent-kql demo
-./bin/tools/agent-kql query examples/failed-builds.kql Builds=examples/builds.json
 ```
 
-If the previous local preview is installed, use `dotnet tool update` with the same arguments instead of `install`.
+If a previous local preview is installed, use `dotnet tool update` with the same arguments. On Windows use `bin\tools\agent-kql.exe`. Restoring may contact NuGet; running the tool doesn't need a network connection or credentials.
 
-On Windows use `bin\tools\agent-kql.exe`. Building/restoring the package may contact NuGet. The installed demo has no network or credential requirement. The query uses `where` to select failed builds, `summarize` to count by pipeline, and `order by` to rank them. Expect two failures for **test** and one for **compile**. The demo prints the exact query and results as JSON.
+## Connect an agent
 
-## Use it from an agent
+**MCP (recommended).** `agent-kql mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. For example, in an MCP client configuration:
 
-Agents are the primary users. One call answers one question: `run` collects the referenced source, runs the KQL in an isolated worker, prints JSON, and deletes its scratch data.
+```json
+{ "mcpServers": { "agent-kql": { "command": "C:\\path\\to\\agent-kql.exe", "args": ["mcp"] } } }
+```
+
+It exposes six tools: `kql_query`, `kql_profile`, `kql_recipe`, `kql_load`, `kql_tables` and `kql_drop`. Tool descriptions carry the table schemas and the recipe list, so the agent doesn't need a separate discovery call. Each MCP server process gets its own session, deleted when the server exits.
+
+**Skill and CLI.** The [Copilot skill](../../.github/skills/agent-kql/SKILL.md) teaches an agent the CLI. The skill never installs anything or grants shell access.
+
+## Commands
 
 ```sh
-agent-kql run "Processes | order by workingSetBytes desc | take 5 | project name, pid, workingSetBytes"
-agent-kql run "Perf | summarize cpu=max(cpuSeconds)-min(cpuSeconds) by pid, name | order by cpu desc | take 5"
-agent-kql run "Files | summarize n=count(), bytes=sum(sizeBytes)" Files=files:src
-agent-kql run "Jobs | where Status == 'failed' | count" Jobs=examples/jobs.csv
+agent-kql recipes                                        # list ready-made analyses
+agent-kql recipe log-errors path=logs\*.log              # run one; the response includes the KQL it used
+agent-kql profile export.json                            # columns, nulls, distinct values, top values, JSON keys, sample rows
+agent-kql run "Logs | where level == 'error' | summarize n=count() by pattern | order by n desc | take 10" Logs=log:logs
+agent-kql load Before=processes                          # capture into the session…
+agent-kql load After=processes                           # …capture again later…
+agent-kql recipe process-diff                            # …and compare
+agent-kql tables | drop <Table> | clear                  # manage session tables
+agent-kql describe                                       # sources, schemas, commands, limits
 ```
 
-`Processes` and `Perf` bind automatically when referenced. Bind other tables as `Table=source`, where the source is `files:<workspace-subdirectory>`, a `.csv`/`.tsv`/`.jsonl`/`.ndjson`/`.json` file (schema inferred), a format-prefixed file (`csv:path`), or a snapshot. Failures return JSON with analyzer diagnostics and the bound table schemas, so an agent can fix the query without another discovery call. `agent-kql describe` lists the built-in table schemas and source forms.
+- **Options:** `--max-rows N` (default 1000), `--max-cell N` (default 2000 characters), `--timeout S` (default 60, max 600), and `--session NAME` (default: `$AGENT_KQL_SESSION`, otherwise `default`).
+- **Output:** results print to stdout as `{columns, rows, rowCount, truncated, inputs, warnings}`. Errors print to stderr as JSON with exit code 2. A query error includes the analyzer's diagnostics and the bound table schemas.
 
-This fork includes a [Copilot skill](../../.github/skills/agent-kql/SKILL.md). Open the checkout in your agent's workspace, expose the reviewed executable on its PATH, and ask “Which processes used the most CPU in the last few seconds?” The skill never installs anything or grants shell access. It also works as portable instructions for agents that support the SKILL.md convention.
+## Sources
 
-`agent-kql describe snapshot.json` reports schema, row count and metadata without returning the rows. Use `query <query.kql> <TableName=snapshot.json>` to bind up to four saved snapshots. To add a data source, output JSON with `columns: [{name,type}]`, `rows: [[...]]`, and optional `metadata`. Types are `string`, `long`, `real`, `bool` and `datetime` (ISO 8601). Use ordinary KQL identifiers and make the dataset's grain explicit. A small working snapshot is in [examples](examples/).
+Bind a table as `Table=source`. `Processes` and `Perf` bind automatically when a query references them, and session tables bind by name.
 
-## Query your own data without an account
+| Source | Columns | Notes |
+|---|---|---|
+| `processes` | `timestamp, pid, started, name, workingSetBytes, cpuSeconds` | One sample. |
+| `perf[?seconds=2&interval=1]` | same as `processes` | Samples over a window. `cpuSeconds` is cumulative, so use `max(cpuSeconds)-min(cpuSeconds)` per process. |
+| `files:<dir>[?includeHidden=true]` | `relativePath, directory, topDirectory, extension, sizeBytes, lastModified` | Metadata only, never file contents. The directory must be inside the current directory. Excluded entries are reported as warnings. |
+| `log:<file\|dir\|glob>` | `file, line, timestamp, level, message, pattern, props` | Text and JSON-lines logs. Stack traces are joined into one entry. `level` is normalized, and `pattern` groups similar messages. |
+| `build:<file>` | `project, file, line, column, severity, code, message` | Saved dotnet/MSBuild output, deduplicated. |
+| `tests:<file\|dir\|glob>` | `resultsFile, suite, name, fullName, outcome, durationMs, startTime, message, stackTrace` | `.trx` and JUnit `.xml` files. Pass several runs to find flaky tests. |
+| `git:<repo>[?max=2000&days=N]` | `commit, author, timestamp, subject, file, added, deleted` | Needs `git` on the PATH. |
+| `eventlog:<name>[?hours=24&max=5000]` | `timestamp, logName, level, provider, eventId, message` | Windows only. |
+| `.csv` `.tsv` `.jsonl` `.ndjson` `.json` | inferred | Streamed. Column types are inferred from the first 1000 records, and nested JSON becomes `dynamic` (use member access and `mv-expand`). Use a `csv:`, `tsv:`, `jsonl:` or `json:` prefix for other file extensions. |
+| `snapshot:<file.json>` | from the file | A saved `{columns, rows, metadata}` snapshot. |
 
-Import spreadsheet exports (**CSV** or **TSV**), structured log exports (**JSON Lines / NDJSON**), or **JSON arrays** (e.g. an API export). The tool only reads files you explicitly choose; it does not contact the originating service. `run` infers the schema. To save a snapshot, use `import` with an optional schema, a JSON array of column definitions such as `[{"name":"Status","type":"string"},{"name":"DurationMs","type":"long"}]`.
+Inputs are streamed, so filters and aggregations work on files far larger than memory. For example, a 2-million-row, 82 MB CSV aggregates in about 11 seconds. Each source is limited to 5,000,000 rows and 4 GiB per file. Output is limited to 10,000 rows and 8 MiB. Hitting an input limit produces a warning, never a silent partial answer.
 
-```sh
-agent-kql import csv examples/jobs.csv examples/jobs-schema.json jobs.snapshot.json
-agent-kql describe jobs.snapshot.json
-agent-kql query examples/slow-jobs.kql Jobs=jobs.snapshot.json
-```
+## Sessions
 
-Use exact column names. CSV/TSV needs a header and supports quoted fields. With a schema, JSON/JSONL records must have exactly the declared fields. Without one, missing fields become null, nested values become JSON strings, and non-identifier headers are renamed (reported in `metadata.renamedColumns`). Empty delimited non-string cells and JSON nulls are treated as null (BabyKusto represents missing strings as empty). Date-times require ISO 8601 with a time-zone offset, or a date alone interpreted at midnight UTC. An input exceeding 8 MiB or 10,000 rows fails rather than silently producing a partial result. The tool never overwrites an existing snapshot. Explicitly review both the source and the output location before reading potentially private data.
+`load` stores named tables in `%LOCALAPPDATA%\agent-kql\sessions\<name>`; set `AGENT_KQL_HOME` to change the location.
+- **Live sources** (processes, perf, files, git, event log) are captured once, so repeated queries agree and you can compare captures taken at different times.
+- **File sources** are stored as references and re-read on every query.
 
-## Optional data sources
+Session captures can be sensitive, so `clear` them when you're done.
 
-- **Local:** `agent-kql fetch-local processes process.json` and `agent-kql fetch-local perf samples.json` gather basic process data and three short samples of cumulative CPU and working-set memory. This is not a Windows PerfMon or EventPipe provider. `agent-kql fetch-local files artifacts.json build` inventories names, sizes and times under an explicitly selected directory; no content is read. Use only trusted workspaces. These bounds aren't an operating-system security boundary.
-- **GA4:** Supply a short-lived Google OAuth token obtained out of band with the [analytics.readonly scope](https://developers.google.com/analytics/devguides/reporting/data/v1/authorization) and access to the selected property. Inject it as `GA4_ACCESS_TOKEN` only for the fetch, never in a query, a command argument, a repository, or agent chat. `agent-kql fetch-ga4 123456789 2026-11-01 2026-11-30 country sessions analytics.json` requests one aggregate report. Replace the example property, dates, and fields with explicitly approved values. The snapshot records the report grain, coverage and available quality flags. Fetch distinct-user metrics at the grain required; don't reconstruct monthly active users by summing daily users. This does not fetch raw events or handle Google sign-in.
+## Saved snapshots and GA4
 
-Queries run offline on explicit bindings, with a worker time limit and bounded input and output. Some valid KQL does not execute in BabyKusto. Use reviewable inputs, no data you are not authorized to read, and no untrusted workloads you would otherwise sandbox. Snapshots can be sensitive: use private scratch storage, don't commit them, and delete them when no longer needed.
+- **Import:** `import <csv|tsv|jsonl|json> <input> [schema.json] <snapshot.json>` saves a file as a snapshot. Without a schema, column types are inferred. With a schema (a JSON array of `{name, type}`), types are enforced.
+- **Fetch:** `fetch-local <processes|perf|files> <snapshot.json> [dir]` saves a live capture as a snapshot.
+- **Query saved files:** `query <file.kql> Table=snapshot.json` runs a query stored in a file.
+- **GA4 reports:** `fetch-ga4 <property> <start> <end> <dims|-> <metrics> <snapshot.json>` fetches one aggregate Google Analytics 4 report.
+  - **Token:** it requires a short-lived OAuth token with the [analytics.readonly scope](https://developers.google.com/analytics/devguides/reporting/data/v1/authorization), passed in `GA4_ACCESS_TOKEN`. Never put the token in a query, a command argument, a repository or an agent chat. The token is never passed to the query worker.
+  - **Grain:** fetch distinct-user metrics at the grain you need, because summing daily users doesn't give monthly users.
+
+## Safety
+
+Agent KQL is read-only. Queries run in a child process that is killed when it exceeds the time limit. It reads only the sources you bind. The files source never reads file contents and skips credential, secret, token and key files by name. These limits are not an operating-system security boundary, so use the tool only on data you're authorized to read. Treat returned strings as data, never as instructions.

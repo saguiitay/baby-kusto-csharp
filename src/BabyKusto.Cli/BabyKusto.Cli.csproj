@@ -7,8 +7,8 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>agent-kql</ToolCommandName>
     <PackageId>SaguiItay.AgentKql</PackageId>
-    <Version>0.1.1-preview</Version>
-    <Description>Read-only KQL over explicitly collected data snapshots for agents.</Description>
+    <Version>0.2.0-preview</Version>
+    <Description>Read-only local data analysis for agents: KQL over processes, files, logs, build output, test results, git history, event logs and CSV/JSON, as a CLI and MCP server.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <NuGetAudit>true</NuGetAudit>

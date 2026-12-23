@@ -40,7 +40,7 @@ Install the .NET 10 SDK. Run `dotnet build BabyKusto.sln -c Release` and `dotnet
 
 3. Use the Agent KQL CLI for local data and scripts.
 
-   Run the [Agent KQL quickstart](src/BabyKusto.Cli/README.md) for a no-account demo and local process, performance, and file snapshots. The older HelloWorld and ProcessesCli sources remain in `samples/` as optional reference examples, not separate maintained projects in the solution. See [running an original sample](samples/README.md) if you need one.
+   See the [Agent KQL README](src/BabyKusto.Cli/README.md) for sources, recipes, sessions and the MCP server. The older HelloWorld and ProcessesCli sources remain in `samples/` as optional reference examples, not separate maintained projects in the solution. See [running an original sample](samples/README.md) if you need one.
 
 ## Repository layout
 
