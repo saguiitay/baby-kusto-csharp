@@ -34,3 +34,6 @@ packages/
 # Locally restored example project manifests
 /samples/Sample.HelloWorld/Sample.HelloWorld.csproj
 /samples/Sample.ProcessesCli/Sample.ProcessesCli.csproj
+
+# Source file matched by the TestResult* pattern above
+!src/BabyKusto.Cli/Sources/TestResultsSource.cs

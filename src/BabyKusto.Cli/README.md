@@ -55,7 +55,7 @@ Bind a table as `Table=source`. `Processes` and `Perf` bind automatically when a
 | `files:<dir>[?includeHidden=true]` | `relativePath, directory, topDirectory, extension, sizeBytes, lastModified` | Metadata only, never file contents. The directory must be inside the current directory. Excluded entries are reported as warnings. |
 | `log:<file\|dir\|glob>` | `file, line, timestamp, level, message, pattern, props` | Text and JSON-lines logs. Stack traces are joined into one entry. `level` is normalized, and `pattern` groups similar messages. |
 | `build:<file>` | `project, file, line, column, severity, code, message` | Saved dotnet/MSBuild output, deduplicated. |
-| `tests:<file\|dir\|glob>` | `resultsFile, suite, name, fullName, outcome, durationMs, startTime, message, stackTrace` | `.trx` and JUnit `.xml` files. Pass several runs to find flaky tests. |
+| `tests:<file\|dir\|glob>` | `resultsFile, suite, name, fullName, outcome, durationMs, startTime, message, stackTrace` | `.trx` and JUnit `.xml` files. A directory is read one level deep. Pass several runs to find flaky tests. |
 | `git:<repo>[?max=2000&days=N]` | `commit, author, timestamp, subject, file, added, deleted` | Needs `git` on the PATH. |
 | `eventlog:<name>[?hours=24&max=5000]` | `timestamp, logName, level, provider, eventId, message` | Windows only. |
 | `.csv` `.tsv` `.jsonl` `.ndjson` `.json` | inferred | Streamed. Column types are inferred from the first 1000 records, and nested JSON becomes `dynamic` (use member access and `mv-expand`). Use a `csv:`, `tsv:`, `jsonl:` or `json:` prefix for other file extensions. |
