@@ -45,7 +45,14 @@ internal static class Snapshots
             var root = doc.RootElement;
             if (root.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object)
                 foreach (var p in metadata.EnumerateObject())
-                    stats.Metadata[p.Name] = JsonSerializer.Deserialize<JsonNode>(p.Value.GetRawText());
+                {
+                    if (p.Name == "warnings" && p.Value.ValueKind == JsonValueKind.Array)
+                        stats.Warnings.AddRange(p.Value.EnumerateArray().Select(w => w.ToString()));
+                    else if (p.Name == "truncated" && p.Value.ValueKind == JsonValueKind.String)
+                        stats.Warnings.Add($"The snapshot itself is partial: {p.Value.GetString()}.");
+                    else
+                        stats.Metadata[p.Name] = JsonSerializer.Deserialize<JsonNode>(p.Value.GetRawText());
+                }
             var rows = new List<object?[]>();
             foreach (var row in root.GetProperty("rows").EnumerateArray())
             {
@@ -115,6 +122,7 @@ internal static class Snapshots
         writer.WritePropertyName("metadata");
         var metadata = new Dictionary<string, object?>(table.Stats.Metadata);
         if (table.Stats.TruncatedReason != null) metadata["truncated"] = table.Stats.TruncatedReason;
+        if (table.Stats.Warnings.Count > 0) metadata["warnings"] = table.Stats.Warnings.ToArray();
         if (extraMetadata != null) foreach (var (k, v) in extraMetadata) metadata[k] = v;
         JsonSerializer.Serialize(writer, metadata);
         writer.WriteEndObject();

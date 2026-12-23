@@ -1,0 +1,177 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using BabyKusto.Cli;
+using BabyKusto.Cli.Sources;
+using FluentAssertions;
+using Xunit;
+
+namespace BabyKusto.Tests.Cli;
+
+public sealed class CliCoreTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("akq-tests-").FullName;
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private string Write(string name, string content)
+    {
+        var path = Path.Combine(_dir, name);
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    [Theory]
+    [InlineData("perf?seconds=10&interval=2", "perf", "")]
+    [InlineData(@"files:src\sub", "files", @"src\sub")]
+    [InlineData(@"C:\data\x.csv", "csv", @"C:\data\x.csv")]
+    [InlineData(@"jsonl:C:\data\x.txt", "jsonl", @"C:\data\x.txt")]
+    [InlineData("eventlog:System?hours=2", "eventlog", "System")]
+    public void SourceSpec_ParsesKindsPathsAndOptions(string text, string kind, string path)
+    {
+        var spec = SourceSpec.Parse(text);
+        spec.Kind.Should().Be(kind);
+        spec.Path.Should().Be(path);
+    }
+
+    [Fact]
+    public void SourceSpec_RejectsUnknownExtensionAndBadOptions()
+    {
+        ((Action)(() => SourceSpec.Parse("data.bin"))).Should().Throw<ArgumentException>();
+        ((Action)(() => SourceSpec.Parse("perf?seconds=0").IntOption("seconds", 2, 1, 600))).Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void Json_InfersDynamicForNestedValues_AndRenamesHeaders()
+    {
+        var path = Write("a.json", """[{"id":1,"user name":"ann","tags":["x","y"],"meta":{"k":1}},{"id":2,"user name":"bob","tags":[],"meta":null}]""");
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+        table.Columns.Select(c => c.ToString()).Should().Equal("id:long", "user_name:string", "tags:dynamic", "meta:dynamic");
+        var rows = table.Rows().ToList();
+        rows[0][2].Should().BeAssignableTo<JsonArray>();
+        rows[1][3].Should().BeNull();
+        table.Stats.Metadata["renamedColumns"].Should().BeEquivalentTo(new Dictionary<string, string> { ["user_name"] = "user name" });
+    }
+
+    [Fact]
+    public void Csv_ValuesNotMatchingSampledType_BecomeNullAndAreReported()
+    {
+        var lines = Enumerable.Range(1, TabularSource.SampleSize).Select(i => $"{i},a").Append("oops,b");
+        var path = Write("b.csv", "n,s\n" + string.Join("\n", lines));
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+        table.Columns[0].type.Should().Be("long");
+        var rows = table.Rows().ToList();
+        rows.Should().HaveCount(TabularSource.SampleSize + 1);
+        rows[^1][0].Should().BeNull();
+        table.Stats.Metadata["conversionFailures"].Should().Be(1L);
+        table.Stats.Warnings.Should().ContainSingle(w => w.Contains("became null"));
+    }
+
+    [Fact]
+    public void RowLimit_IsReportedAsTruncation()
+    {
+        var path = Write("c.csv", "n\n1\n2\n3\n");
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", maxRows: 2, maxBytes: long.MaxValue);
+        table.Rows().Count().Should().Be(2);
+        table.Stats.EndOfInput.Should().BeFalse();
+        table.Stats.TruncatedReason.Should().Contain("row limit");
+    }
+
+    [Fact]
+    public void Files_ReportsExcludedEntries_AndOptInIncludesHidden()
+    {
+        var root = Path.Combine(Directory.GetCurrentDirectory(), "akq-files-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, ".store"));
+            File.WriteAllText(Path.Combine(root, ".store", "a.dll"), "x");
+            File.WriteAllText(Path.Combine(root, "b.cs"), "x");
+            File.WriteAllText(Path.Combine(root, "secrets.json"), "x");
+            var relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), root);
+
+            var table = LocalSources.Open(SourceSpec.Parse("files:" + relative), "F", long.MaxValue, CancellationToken.None);
+            table.Rows().Select(r => (string)r[0]!).Should().Equal("b.cs");
+            table.Stats.Warnings.Should().Contain(w => w.Contains("includeHidden")).And.Contain(w => w.Contains("sensitive"));
+
+            var all = LocalSources.Open(SourceSpec.Parse($"files:{relative}?includeHidden=true"), "F", long.MaxValue, CancellationToken.None);
+            all.Rows().Select(r => (string)r[0]!).Should().BeEquivalentTo("b.cs", Path.Combine(".store", "a.dll"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Profile_ReportsColumnStatsAndJsonKeys()
+    {
+        var path = Write("p.jsonl", "{\"level\":\"info\",\"ctx\":{\"a\":1}}\n{\"level\":\"error\",\"ctx\":{\"a\":2,\"b\":3}}\n{\"level\":\"info\",\"ctx\":null}\n");
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+        var profile = JsonSerializer.SerializeToElement(Profiler.Profile(table, 2000), Json.Options);
+        profile.GetProperty("rows").GetInt64().Should().Be(3);
+        var level = profile.GetProperty("columns")[0];
+        level.GetProperty("distinct").GetInt32().Should().Be(2);
+        level.GetProperty("topValues")[0].GetProperty("value").GetString().Should().Be("info");
+        var ctx = profile.GetProperty("columns")[1];
+        ctx.GetProperty("nulls").GetInt64().Should().Be(1);
+        ctx.GetProperty("topKeys").GetProperty("a").GetInt64().Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Session_MaterializesLiveSources_AndReplaysWarnings()
+    {
+        var previous = Environment.GetEnvironmentVariable("AGENT_KQL_HOME");
+        Environment.SetEnvironmentVariable("AGENT_KQL_HOME", Path.Combine(_dir, "home"));
+        try
+        {
+            var session = Session.Open("t1");
+            await session.LoadAsync("Procs", "processes", Limits.Default, CancellationToken.None);
+            var csv = Write("d.csv", "n\n1\n");
+            await session.LoadAsync("Nums", csv, Limits.Default, CancellationToken.None);
+
+            var reopened = Session.Open("t1");
+            reopened.Tables["Procs"].Kind.Should().Be("snapshot");
+            reopened.Tables["Nums"].Kind.Should().Be("reference");
+            reopened.Tables["Nums"].Source.Should().Be("csv:" + csv);
+
+            var procs = reopened.OpenTable("Procs", Limits.Default, CancellationToken.None);
+            procs.Rows().Count().Should().Be((int)reopened.Tables["Procs"].Rows!.Value);
+            procs.Stats.Warnings.Should().BeEquivalentTo(reopened.Tables["Procs"].Warnings ?? []);
+
+            reopened.Clear().Should().Be(2);
+            Session.Open("t1").Tables.Should().BeEmpty();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AGENT_KQL_HOME", previous);
+        }
+    }
+
+    [Fact]
+    public async Task Mcp_HandlesHandshakeToolListAndErrors()
+    {
+        var server = new McpServer(TextWriter.Null);
+        var init = JsonNode.Parse((await server.HandleAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}""", CancellationToken.None))!)!;
+        init["result"]!["protocolVersion"]!.GetValue<string>().Should().Be("2024-11-05");
+
+        (await server.HandleAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""", CancellationToken.None)).Should().BeNull();
+
+        var tools = JsonNode.Parse((await server.HandleAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None))!)!;
+        tools["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>())
+            .Should().Equal("kql_query", "kql_profile", "kql_load", "kql_tables", "kql_drop", "kql_recipe");
+
+        var badRecipe = JsonNode.Parse((await server.HandleAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kql_recipe","arguments":{"name":"nope"}}}""", CancellationToken.None))!)!;
+        badRecipe["result"]!["isError"]!.GetValue<bool>().Should().BeTrue();
+
+        var unknown = JsonNode.Parse((await server.HandleAsync("""{"jsonrpc":"2.0","id":4,"method":"bogus"}""", CancellationToken.None))!)!;
+        unknown["error"]!["code"]!.GetValue<int>().Should().Be(-32601);
+    }
+}
