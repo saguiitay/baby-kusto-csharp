@@ -20,5 +20,6 @@
     <EmbeddedResource Include="examples/builds.json" LogicalName="Builds.json" />
     <EmbeddedResource Include="examples/failed-builds.kql" LogicalName="FailedBuilds.kql" />
     <ProjectReference Include="../BabyKusto.Core/BabyKusto.Core.csproj" />
+    <InternalsVisibleTo Include="BabyKusto.Tests" />
   </ItemGroup>
 </Project>
