@@ -1,0 +1,250 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+using System.Text.Json;
+using BabyKusto.Cli.Sources;
+using BabyKusto.Core;
+using BabyKusto.Core.Evaluation;
+using Kusto.Language;
+using Kusto.Language.Symbols;
+using Kusto.Language.Syntax;
+
+namespace BabyKusto.Cli;
+
+internal sealed record Binding(string Name, string Source);
+
+internal sealed class WorkerRequest
+{
+    public string Op { get; set; } = "query";
+    public string? Query { get; set; }
+    public List<Binding> Bindings { get; set; } = [];
+    public string? Session { get; set; }
+    public int MaxRows { get; set; } = 1000;
+    public int MaxCellChars { get; set; } = 2000;
+    public string? Recipe { get; set; }
+}
+
+/// <summary>A failure reported to the caller as structured JSON.</summary>
+internal sealed class ToolException(string message, object? details = null) : Exception(message)
+{
+    public object? Details { get; } = details;
+}
+
+/// <summary>
+/// Executes one request in the isolated worker process: resolves tables, reads sources and evaluates
+/// KQL. The parent enforces the time limit by killing this process.
+/// </summary>
+internal static class Worker
+{
+    public const int MaxQueryChars = 16_384;
+    private static readonly string[] AutoTables = ["Processes", "Perf"];
+
+    public static async Task<object> ExecuteAsync(WorkerRequest request, CancellationToken ct)
+    {
+        if (request.MaxRows is < 1 or > 10_000) throw new ArgumentException("maxRows must be between 1 and 10000.");
+        if (request.MaxCellChars is < 20 or > 100_000) throw new ArgumentException("maxCellChars must be between 20 and 100000.");
+        var limits = Limits.Default with { MaxOutputRows = request.MaxRows, MaxCellChars = request.MaxCellChars };
+        var session = Session.Open(request.Session);
+        foreach (var b in request.Bindings)
+            if (!Snapshots.IsIdentifier(b.Name)) throw new ArgumentException($"Invalid table name '{b.Name}'. Use a KQL identifier.");
+
+        return request.Op switch
+        {
+            "query" => Query(request, session, limits, ct),
+            "profile" => Profile(request, session, limits, ct),
+            "load" => await Load(request, session, limits, ct),
+            _ => throw new ArgumentException($"Unknown worker op '{request.Op}'.")
+        };
+    }
+
+    private static object Query(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
+    {
+        var query = (request.Query ?? "").Trim();
+        if (query.Length is 0 or > MaxQueryChars || query.StartsWith('.'))
+            throw new ArgumentException($"Pass one tabular KQL query (max {MaxQueryChars / 1024} KiB).");
+
+        var tables = new Dictionary<string, SourceTable>(StringComparer.Ordinal);
+        foreach (var b in request.Bindings)
+        {
+            if (tables.ContainsKey(b.Name)) throw new ArgumentException($"Table {b.Name} is bound twice.");
+            tables[b.Name] = session.TryGet(b.Source, out _) ? session.OpenTable(b.Source, limits, ct).Rename(b.Name) : SourceCatalog.Open(SourceSpec.Parse(b.Source), b.Name, limits, ct);
+        }
+
+        var referenced = KustoCode.Parse(query).Syntax.GetDescendants<NameReference>().Select(n => n.SimpleName).ToHashSet(StringComparer.Ordinal);
+        foreach (var name in referenced.Where(n => !tables.ContainsKey(n)))
+        {
+            if (session.TryGet(name, out _)) tables[name] = session.OpenTable(name, limits, ct);
+            else if (AutoTables.Contains(name)) tables[name] = SourceCatalog.Open(SourceSpec.Parse(name.ToLowerInvariant()), name, limits, ct);
+        }
+        if (tables.Count == 0)
+            throw new ToolException("No table bound. Reference Processes or Perf, a session table, or bind Table=source.", new { sessionTables = session.Tables.Keys, sources = SourceCatalog.Kinds.Select(k => k.Form) });
+
+        var schemas = tables.Values.ToDictionary(t => t.Name, t => t.Columns.Select(c => c.ToString()).ToArray());
+        var analyzed = KustoCode.ParseAndAnalyze(query, GlobalState.Default.WithDatabase(new DatabaseSymbol("db", tables.Values.Select(t => t.Type).ToArray())));
+        var diagnostics = analyzed.GetDiagnostics().Where(d => d.Severity == "Error")
+            .Select(d => new { position = d.Start, message = d.Message }).Take(5).ToArray();
+        if (diagnostics.Length > 0)
+            throw new ToolException("Query is invalid.", new { diagnostics, tables = schemas, sessionTables = session.Tables.Keys.Where(k => !tables.ContainsKey(k)) });
+
+        var engine = new BabyKustoEngine();
+        foreach (var t in tables.Values) engine.AddGlobalTable(t);
+        var columns = Array.Empty<object>();
+        var rows = new List<object?[]>();
+        var truncated = false;
+        var truncatedCells = 0;
+        try
+        {
+            // The engine writes diagnostics to stdout; keep the worker's stdout machine-readable.
+            var stdout = Console.Out;
+            Console.SetOut(TextWriter.Null);
+            try
+            {
+                if (engine.Evaluate(query) is not TabularResult result) throw new ArgumentException("Only tabular KQL results are supported.");
+                columns = ((TableSymbol)result.Type).Columns.Select(c => (object)new { name = c.Name, type = c.Type.Name }).ToArray();
+                foreach (var chunk in result.Value.GetData())
+                {
+                    ct.ThrowIfCancellationRequested();
+                    for (var row = 0; row < chunk.RowCount; row++)
+                    {
+                        if (rows.Count == limits.MaxOutputRows) { truncated = true; break; }
+                        rows.Add(chunk.Columns.Select(c =>
+                        {
+                            var cell = Output.Cell(c.RawData.GetValue(row), limits.MaxCellChars, out var cut);
+                            if (cut) truncatedCells++;
+                            return cell;
+                        }).ToArray());
+                    }
+                    if (truncated) break;
+                }
+            }
+            finally
+            {
+                Console.SetOut(stdout);
+            }
+        }
+        catch (Exception ex) when (FindSource(ex) is { } source)
+        {
+            throw new ToolException(source.Message, new { tables = schemas });
+        }
+        catch (Exception ex) when (ex is not (ToolException or OperationCanceledException))
+        {
+            if (Environment.GetEnvironmentVariable("AGENT_KQL_DEBUG") == "1") Console.Error.WriteLine(ex);
+            throw new ToolException(
+                "Query is valid KQL but failed in BabyKusto; it may use an unsupported operator or function (e.g. use 'order by X desc | take N' instead of 'top'). Simplify it.",
+                new { tables = schemas });
+        }
+
+        var warnings = new List<string>();
+        var inputs = tables.Values.ToDictionary(t => t.Name, t => InputSummary(t, warnings));
+        if (truncated) warnings.Add($"Output stopped at {limits.MaxOutputRows} rows; aggregate or filter further (or raise maxRows).");
+        if (truncatedCells > 0) warnings.Add($"{truncatedCells} long cells were cut to {limits.MaxCellChars} chars.");
+
+        var response = new Dictionary<string, object?>
+        {
+            ["columns"] = columns,
+            ["rows"] = rows,
+            ["rowCount"] = rows.Count,
+            ["truncated"] = truncated,
+            ["inputs"] = inputs,
+            ["warnings"] = warnings,
+        };
+        if (request.Recipe != null) { response["recipe"] = request.Recipe; response["query"] = query; }
+        return response;
+    }
+
+    public static object InputSummary(SourceTable t, List<string> warnings)
+    {
+        foreach (var w in t.Stats.Warnings) warnings.Add($"{t.Name}: {w}");
+        if (t.Stats.TruncatedReason != null) warnings.Add($"{t.Name}: input stopped early ({t.Stats.TruncatedReason}); results are partial.");
+        return new
+        {
+            source = t.Source,
+            rowsRead = t.Stats.RowsRead,
+            readToEnd = t.Stats.EndOfInput,
+            limitReached = t.Stats.TruncatedReason,
+            metadata = t.Stats.Metadata.Count > 0 ? t.Stats.Metadata : null
+        };
+    }
+
+    private static object Profile(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
+    {
+        if (request.Bindings.Count != 1) throw new ArgumentException("Profile one source or session table.");
+        var b = request.Bindings[0];
+        var table = session.TryGet(b.Source, out _) ? session.OpenTable(b.Source, limits, ct) : SourceCatalog.Open(SourceSpec.Parse(b.Source), b.Name, limits, ct);
+        try
+        {
+            return Profiler.Profile(table, limits.MaxCellChars);
+        }
+        catch (SourceException ex)
+        {
+            throw new ToolException(ex.Message);
+        }
+    }
+
+    private static async Task<object> Load(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
+    {
+        if (request.Bindings.Count == 0) throw new ArgumentException("Load needs at least one Table=source.");
+        var loaded = new List<object>();
+        foreach (var b in request.Bindings)
+        {
+            try { loaded.Add(await session.LoadAsync(b.Name, b.Source, limits, ct)); }
+            catch (SourceException ex) { throw new ToolException(ex.Message); }
+        }
+        return new { session = session.Name, loaded };
+    }
+
+    private static SourceException? FindSource(Exception? ex)
+    {
+        for (; ex != null; ex = ex.InnerException)
+        {
+            if (ex is SourceException s) return s;
+            if (ex is AggregateException agg) return agg.InnerExceptions.Select(FindSource).FirstOrDefault(s => s != null);
+        }
+        return null;
+    }
+
+    /// <summary>Entry point of the worker process: reads a request from stdin, writes JSON to stdout or an error to stderr.</summary>
+    public static async Task<int> MainAsync()
+    {
+        try
+        {
+            var request = JsonSerializer.Deserialize<WorkerRequest>(await Console.In.ReadToEndAsync(), Json.Options)
+                ?? throw new ArgumentException("Empty worker request.");
+            var result = await ExecuteAsync(request, CancellationToken.None);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(result, Json.Options);
+            if (bytes.Length > Json.MaxOutputBytes) throw new ToolException("Result is too large. Project fewer columns, aggregate, or lower maxRows/maxCellChars.");
+            using var stdout = Console.OpenStandardOutput();
+            stdout.Write(bytes);
+            stdout.WriteByte((byte)'\n');
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(Json.Error(ex));
+            return 2;
+        }
+    }
+}
+
+internal static class Json
+{
+    public const int MaxOutputBytes = 8 * 1024 * 1024;
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+
+    public static string Error(Exception ex)
+    {
+        var (message, details) = ex switch
+        {
+            ToolException t => (t.Message, t.Details),
+            SourceException s => (s.Message, null),
+            ArgumentException or InvalidOperationException or FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException or NotImplementedException => (ex.Message, null),
+            JsonException => ("Invalid JSON input: " + ex.Message, null),
+            _ => ("Operation failed; check the requested source, paths and input format.", (object?)null)
+        };
+        var error = new Dictionary<string, object?> { ["error"] = message };
+        if (details != null)
+            foreach (var p in JsonSerializer.SerializeToElement(details, Options).EnumerateObject())
+                error[p.Name] = p.Value;
+        return JsonSerializer.Serialize(error, Options);
+    }
+}

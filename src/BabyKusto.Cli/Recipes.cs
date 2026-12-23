@@ -1,0 +1,141 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+using System.Text.RegularExpressions;
+using BabyKusto.Cli.Sources;
+
+namespace BabyKusto.Cli;
+
+/// <param name="Kind">int (into KQL), path (into a source only), name (eventlog name, source only), table (session table, binding only).</param>
+internal sealed record RecipeParam(string Name, string Kind, string Description, string? Default = null, int Min = 1, int Max = 100_000);
+
+internal sealed record Recipe(string Name, string Description, RecipeParam[] Params, Dictionary<string, string> Bindings, string Query);
+
+/// <summary>Named, parameterized analyses an agent can run without writing KQL.</summary>
+internal static class Recipes
+{
+    private static RecipeParam Top(int fallback) => new("top", "int", "Rows to return.", fallback.ToString(), 1, 1000);
+    private static RecipeParam Dir => new("dir", "path", "Directory inside the current directory.", ".");
+    private static RecipeParam TestPath => new("path", "path", "A .trx/JUnit .xml file, a directory, or a glob such as TestResults\\*.trx.");
+    private static RecipeParam LogPath => new("path", "path", "A log file, a directory, or a glob such as logs\\*.log.");
+    private const string Errors = "(level == 'error' or level == 'critical')";
+
+    public static readonly Recipe[] All =
+    [
+        new("top-cpu", "Processes using the most CPU over a sampling window.",
+            [new("seconds", "int", "Sampling window in seconds.", "5", 1, 120), Top(10)],
+            new() { ["Perf"] = "perf?seconds={seconds}" },
+            "Perf | summarize cpuSeconds=max(cpuSeconds)-min(cpuSeconds), memMB=max(workingSetBytes)/1048576, samples=count() by pid, name, started | where samples > 1 | extend pctOfOneCore=100.0*cpuSeconds/{seconds} | order by cpuSeconds desc | take {top} | project name, pid, cpuSeconds, pctOfOneCore, memMB"),
+        new("top-memory", "Processes with the largest working set.", [Top(10)],
+            new() { ["Processes"] = "processes" },
+            "Processes | order by workingSetBytes desc | take {top} | project name, pid, memMB=workingSetBytes/1048576, started"),
+        new("memory-by-app", "Working set summed per executable name (e.g. all browser processes together).", [Top(10)],
+            new() { ["Processes"] = "processes" },
+            "Processes | summarize processes=count(), memMB=sum(workingSetBytes)/1048576 by name | order by memMB desc | take {top}"),
+        new("process-diff", "Compare two process captures loaded into the session (e.g. load Before=processes, wait, load After=processes): memory growth and CPU used per process.",
+            [new("before", "table", "Session table captured first.", "Before"), new("after", "table", "Session table captured later.", "After"), Top(20)],
+            new() { ["Before"] = "{before}", ["After"] = "{after}" },
+            "After | summarize memAfter=max(workingSetBytes), cpuAfter=max(cpuSeconds) by pid, name | join kind=leftouter (Before | summarize memBefore=max(workingSetBytes), cpuBefore=max(cpuSeconds) by pid, name) on pid, name | extend memGrowthMB=(memAfter-memBefore)/1048576, cpuSecondsUsed=cpuAfter-cpuBefore | order by memGrowthMB desc | take {top} | project name, pid, memBeforeMB=memBefore/1048576, memAfterMB=memAfter/1048576, memGrowthMB, cpuSecondsUsed"),
+        new("largest-dirs", "Top-level directories by total file size.", [Dir, Top(10)],
+            new() { ["Files"] = "files:{dir}" },
+            "Files | summarize files=count(), bytes=sum(sizeBytes) by topDirectory | order by bytes desc | take {top}"),
+        new("largest-extensions", "File extensions by total size.", [Dir, Top(10)],
+            new() { ["Files"] = "files:{dir}" },
+            "Files | summarize files=count(), bytes=sum(sizeBytes) by extension | order by bytes desc | take {top}"),
+        new("largest-files", "Largest individual files.", [Dir, Top(20)],
+            new() { ["Files"] = "files:{dir}" },
+            "Files | order by sizeBytes desc | take {top} | project relativePath, sizeBytes, lastModified"),
+        new("recent-files", "Files modified in the last N hours, newest first.", [Dir, new("hours", "int", "Look-back window in hours.", "24", 1, 87_600), Top(50)],
+            new() { ["Files"] = "files:{dir}" },
+            "Files | where lastModified > ago({hours}h) | order by lastModified desc | take {top} | project relativePath, sizeBytes, lastModified"),
+        new("test-summary", "Pass/fail/skip counts and total duration per test results file.", [TestPath],
+            new() { ["Tests"] = "tests:{path}" },
+            "Tests | summarize total=count(), passed=countif(outcome == 'passed'), failed=countif(outcome == 'failed'), skipped=countif(outcome == 'skipped'), seconds=sum(durationMs)/1000.0 by resultsFile | order by resultsFile asc"),
+        new("test-failures", "Failing tests with a sample error message, most frequent first.", [TestPath, Top(20)],
+            new() { ["Tests"] = "tests:{path}" },
+            "Tests | where outcome == 'failed' | summarize failures=count(), runs=dcount(resultsFile), message=take_any(message) by fullName | order by failures desc | take {top}"),
+        new("slow-tests", "Slowest tests by average duration.", [TestPath, Top(20)],
+            new() { ["Tests"] = "tests:{path}" },
+            "Tests | where outcome != 'skipped' | summarize avgMs=avg(durationMs), maxMs=max(durationMs), runs=count() by fullName | order by avgMs desc | take {top}"),
+        new("flaky-tests", "Tests that both passed and failed across the given result files.", [TestPath, Top(50)],
+            new() { ["Tests"] = "tests:{path}" },
+            "Tests | summarize passed=countif(outcome == 'passed'), failed=countif(outcome == 'failed') by fullName | where passed > 0 and failed > 0 | order by failed desc | take {top}"),
+        new("log-errors", "Error/critical log entries grouped by message pattern (numbers and ids normalized).", [LogPath, Top(20)],
+            new() { ["Logs"] = "log:{path}" },
+            $"Logs | where {Errors} | summarize count=count(), first=min(timestamp), last=max(timestamp), example=take_any(message) by pattern | order by count desc | take {{top}}"),
+        new("first-errors", "The earliest error/critical entries, to find where a failure started.", [LogPath, Top(5)],
+            new() { ["Logs"] = "log:{path}" },
+            $"Logs | where {Errors} | order by timestamp asc | take {{top}} | project timestamp, file, line, level, message"),
+        new("error-timeline", "Error/critical entries per time bucket, to spot spikes.", [LogPath, new("minutes", "int", "Bucket size in minutes.", "1", 1, 1440), Top(200)],
+            new() { ["Logs"] = "log:{path}" },
+            $"Logs | where {Errors} | summarize errors=count() by window=bin(timestamp, {{minutes}}m) | order by window asc | take {{top}}"),
+        new("log-levels", "Entry counts per level and file.", [LogPath],
+            new() { ["Logs"] = "log:{path}" },
+            "Logs | summarize entries=count(), first=min(timestamp), last=max(timestamp) by file, level | order by file asc, entries desc"),
+        new("build-issues", "Build warnings and errors grouped by code.", [new("path", "path", "A saved dotnet/MSBuild build output file."), Top(30)],
+            new() { ["Build"] = "build:{path}" },
+            "Build | summarize count=count(), files=dcount(file), example=take_any(message) by severity, code | order by severity asc, count desc | take {top}"),
+        new("churn-hotspots", "Files changed in the most commits (likely risky or unstable code).", [new("repo", "path", "Repository directory.", "."), new("days", "int", "Look-back window in days.", "90", 1, 36_500), Top(20)],
+            new() { ["Git"] = "git:{repo}?days={days}" },
+            "Git | where file != '' | summarize commits=dcount(commit), authors=dcount(author), added=sum(added), deleted=sum(deleted) by file | order by commits desc | take {top}"),
+        new("eventlog-errors", "Windows Event Log errors grouped by provider and event id.", [new("log", "name", "Event log name.", "Application"), new("hours", "int", "Look-back window in hours.", "24", 1, 8760), Top(20)],
+            new() { ["Events"] = "eventlog:{log}?hours={hours}" },
+            "Events | where level == 'error' or level == 'critical' | summarize count=count(), last=max(timestamp), example=take_any(message) by provider, eventId | order by count desc | take {top}"),
+    ];
+
+    private static readonly Regex Placeholder = new(@"\{([a-z]+)\}", RegexOptions.CultureInvariant);
+    private static readonly Regex EventLogName = new(@"\A[A-Za-z0-9 ._/-]{1,128}\z", RegexOptions.CultureInvariant);
+
+    public static object List() => All.Select(r => new
+    {
+        name = r.Name,
+        description = r.Description,
+        parameters = r.Params.Select(p => new { name = p.Name, kind = p.Kind, p.Description, @default = p.Default }).ToArray(),
+        query = r.Query
+    }).ToArray();
+
+    public static Recipe Find(string name) =>
+        All.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+        ?? throw new ArgumentException($"Unknown recipe '{name}'. Available: {string.Join(", ", All.Select(r => r.Name))}.");
+
+    /// <summary>Validates arguments and expands a recipe into a worker request.</summary>
+    public static WorkerRequest Expand(string name, IReadOnlyDictionary<string, string> args)
+    {
+        var recipe = Find(name);
+        var unknown = args.Keys.FirstOrDefault(k => !recipe.Params.Any(p => p.Name.Equals(k, StringComparison.OrdinalIgnoreCase)));
+        if (unknown != null)
+            throw new ArgumentException($"Unknown parameter '{unknown}' for recipe {recipe.Name}. Parameters: {string.Join(", ", recipe.Params.Select(p => p.Name))}.");
+
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var p in recipe.Params)
+        {
+            var given = args.FirstOrDefault(kv => kv.Key.Equals(p.Name, StringComparison.OrdinalIgnoreCase)).Value;
+            var value = given ?? p.Default ?? throw new ArgumentException($"Recipe {recipe.Name} requires {p.Name}: {p.Description}");
+            values[p.Name] = p.Kind switch
+            {
+                "int" when int.TryParse(value, out var n) && n >= p.Min && n <= p.Max => n.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "int" => throw new ArgumentException($"{p.Name} must be an integer between {p.Min} and {p.Max}."),
+                "path" when value.Length > 0 && value.IndexOfAny(['?', '&', '\n', '\r']) < 0 => value,
+                "path" => throw new ArgumentException($"{p.Name} must be a path without '?' or '&'."),
+                "name" when EventLogName.IsMatch(value) => value,
+                "table" when Snapshots.IsIdentifier(value) => value,
+                _ => throw new ArgumentException($"Invalid value for {p.Name}.")
+            };
+        }
+
+        var kinds = recipe.Params.ToDictionary(p => p.Name, p => p.Kind);
+        string Fill(string template, bool kql) => Placeholder.Replace(template, m =>
+        {
+            var key = m.Groups[1].Value;
+            if (kql && kinds[key] is not ("int" or "table")) throw new InvalidOperationException($"Recipe {recipe.Name} would place a {kinds[key]} value in KQL.");
+            return values[key];
+        });
+
+        return new WorkerRequest
+        {
+            Query = Fill(recipe.Query, kql: true),
+            Bindings = recipe.Bindings.Select(kv => new Binding(kv.Key, Fill(kv.Value, kql: false))).ToList(),
+            Recipe = recipe.Name,
+        };
+    }
+}

@@ -16,15 +16,10 @@ internal static class FileImports
     private sealed record Column(string name, string type);
     private static readonly Regex IsoDateTime = new(@"\A\d{4}-\d{2}-\d{2}(?:[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:[Zz]|[+-]\d{2}:\d{2}))?\z", RegexOptions.CultureInvariant);
 
-    public static async Task RunAsync(string format, string input, string? schema, string output, CancellationToken token)
+    public static async Task RunAsync(string format, string input, string schema, string output, CancellationToken token)
     {
         if (format is not ("csv" or "tsv" or "jsonl" or "json"))
             throw new ArgumentException("Import format must be csv, tsv, jsonl, or json.");
-        if (schema is null)
-        {
-            await InferAndWriteAsync(format, input, output, token);
-            return;
-        }
         using var schemaDoc = JsonDocument.Parse(await ReadText(schema, 16_384, token), new JsonDocumentOptions { MaxDepth = 4 });
         if (schemaDoc.RootElement.ValueKind != JsonValueKind.Array || schemaDoc.RootElement.GetArrayLength() is < 1 or > 32)
             throw new ArgumentException("Schema must be an array of 1–32 column definitions.");
@@ -110,132 +105,6 @@ internal static class FileImports
         await using var destination = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await destination.WriteAsync(bytes);
     }
-
-    private static async Task InferAndWriteAsync(string format, string input, string output, CancellationToken token)
-    {
-        var contents = await ReadText(input, MaxBytes, token);
-        var fields = new List<string>();
-        var known = new HashSet<string>(StringComparer.Ordinal);
-        var records = new List<Dictionary<string, object>>();
-        void Add(Dictionary<string, object> record)
-        {
-            token.ThrowIfCancellationRequested();
-            if (records.Count == MaxRows) throw new ArgumentException("Import exceeds 10,000 records. Export a smaller slice.");
-            records.Add(record);
-        }
-        void AddObject(JsonElement element)
-        {
-            if (element.ValueKind != JsonValueKind.Object) throw new ArgumentException("Each JSON record must be an object.");
-            var record = new Dictionary<string, object>(StringComparer.Ordinal);
-            foreach (var field in element.EnumerateObject())
-            {
-                if (!record.TryAdd(field.Name, field.Value.Clone())) throw new ArgumentException("Duplicate field in JSON record.");
-                if (known.Add(field.Name)) fields.Add(field.Name);
-            }
-            Add(record);
-        }
-
-        var options = new JsonDocumentOptions { MaxDepth = 8 };
-        switch (format)
-        {
-            case "csv" or "tsv":
-                using (var parser = new TextFieldParser(new StringReader(contents)) { TrimWhiteSpace = false, HasFieldsEnclosedInQuotes = true })
-                {
-                    parser.SetDelimiters(format == "csv" ? "," : "\t");
-                    var headers = parser.ReadFields() ?? [];
-                    if (headers.Any(h => !known.Add(h))) throw new ArgumentException("Header fields must be unique.");
-                    fields.AddRange(headers);
-                    while (!parser.EndOfData)
-                    {
-                        var row = parser.ReadFields()!;
-                        if (row.Length != headers.Length) throw new ArgumentException($"Delimited record {records.Count + 1} has the wrong field count.");
-                        Add(headers.Select((h, i) => (h, v: (object)row[i])).ToDictionary(x => x.h, x => x.v, StringComparer.Ordinal));
-                    }
-                }
-                break;
-            case "jsonl":
-                using (var reader = new StringReader(contents))
-                    while (reader.ReadLine() is { } line)
-                    {
-                        if (string.IsNullOrWhiteSpace(line)) continue;
-                        using var doc = JsonDocument.Parse(line, options);
-                        AddObject(doc.RootElement);
-                    }
-                break;
-            case "json":
-                using (var doc = JsonDocument.Parse(contents, options))
-                {
-                    if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new ArgumentException("JSON input must be an array of objects.");
-                    foreach (var record in doc.RootElement.EnumerateArray()) AddObject(record);
-                }
-                break;
-        }
-        if (fields.Count is < 1 or > 32) throw new ArgumentException("Input must have 1–32 fields.");
-
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var columns = fields.Select(f => new Column(UniqueIdentifier(f, used),
-            InferType(records.Select(r => r.GetValueOrDefault(f))))).ToArray();
-        var rows = records.Select(r => fields.Select((f, i) =>
-        {
-            try { return ConvertInferred(r.GetValueOrDefault(f), columns[i].type); }
-            catch (Exception ex) when (ex is FormatException or OverflowException)
-            {
-                throw new ArgumentException($"Invalid value for column {columns[i].name}.");
-            }
-        }).ToArray()).ToList();
-        var renamed = fields.Select((f, i) => (f, columns[i].name)).Where(x => x.f != x.name)
-            .ToDictionary(x => x.name, x => x.f);
-
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { columns, rows, metadata = new {
-            source = format, grain = "one row per input record", inferredSchema = true,
-            renamedColumns = renamed.Count > 0 ? renamed : null } });
-        if (bytes.Length > MaxBytes) throw new ArgumentException("Snapshot exceeds 8 MiB. Export a smaller slice.");
-        await using var destination = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        await destination.WriteAsync(bytes, token);
-    }
-
-    private static string UniqueIdentifier(string field, HashSet<string> used)
-    {
-        var name = Regex.Replace(field.Trim(), "[^A-Za-z0-9_]+", "_").Trim('_');
-        if (name.Length == 0 || char.IsDigit(name[0])) name = "_" + name;
-        if (name.Length > 60) name = name[..60];
-        var candidate = name;
-        for (var n = 2; !used.Add(candidate); n++) candidate = $"{name}_{n}";
-        return candidate;
-    }
-
-    private static string InferType(IEnumerable<object?> values)
-    {
-        var present = values.Where(v => v is string { Length: > 0 } || v is JsonElement { ValueKind: not JsonValueKind.Null }).ToArray();
-        if (present.Length == 0) return "string";
-        if (present.All(v => v is string))
-        {
-            var texts = present.Cast<string>().ToArray();
-            if (texts.All(t => long.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))) return "long";
-            if (texts.All(t => double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d))) return "real";
-            if (texts.All(t => bool.TryParse(t, out _))) return "bool";
-            if (texts.All(t => IsoDateTime.IsMatch(t))) return "datetime";
-            return "string";
-        }
-        var elements = present.OfType<JsonElement>().ToArray();
-        if (elements.Length != present.Length) return "string";
-        if (elements.All(e => e.ValueKind == JsonValueKind.Number))
-            return elements.All(e => e.TryGetInt64(out _)) ? "long" : "real";
-        if (elements.All(e => e.ValueKind is JsonValueKind.True or JsonValueKind.False)) return "bool";
-        if (elements.All(e => e.ValueKind == JsonValueKind.String && IsoDateTime.IsMatch(e.GetString()!))) return "datetime";
-        return "string";
-    }
-
-    private static object? ConvertInferred(object? value, string type) => value switch
-    {
-        null => null,
-        string text => ConvertText(text, type),
-        JsonElement { ValueKind: JsonValueKind.Null } => null,
-        JsonElement { ValueKind: JsonValueKind.String } e when type == "string" => e.GetString(),
-        JsonElement e when type == "string" => e.GetRawText(),
-        JsonElement e => ConvertJson(e, type),
-        _ => throw new FormatException()
-    };
 
     private static async Task<string> ReadText(string path, int maxBytes, CancellationToken token)
     {
