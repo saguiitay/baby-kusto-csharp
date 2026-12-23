@@ -62,7 +62,7 @@ internal static class Recipes
             "Tests | summarize passed=countif(outcome == 'passed'), failed=countif(outcome == 'failed') by fullName | where passed > 0 and failed > 0 | order by failed desc | take {top}"),
         new("log-errors", "Error/critical log entries grouped by message pattern (numbers and ids normalized).", [LogPath, Top(20)],
             new() { ["Logs"] = "log:{path}" },
-            $"Logs | where {Errors} | summarize count=count(), first=min(timestamp), last=max(timestamp), example=take_any(message) by pattern | order by count desc | take {{top}}"),
+            $"Logs | where {Errors} | summarize occurrences=count(), firstSeen=min(timestamp), lastSeen=max(timestamp), example=take_any(message) by pattern | order by occurrences desc | take {{top}}"),
         new("first-errors", "The earliest error/critical entries, to find where a failure started.", [LogPath, Top(5)],
             new() { ["Logs"] = "log:{path}" },
             $"Logs | where {Errors} | order by timestamp asc | take {{top}} | project timestamp, file, line, level, message"),
@@ -71,16 +71,16 @@ internal static class Recipes
             $"Logs | where {Errors} | summarize errors=count() by window=bin(timestamp, {{minutes}}m) | order by window asc | take {{top}}"),
         new("log-levels", "Entry counts per level and file.", [LogPath],
             new() { ["Logs"] = "log:{path}" },
-            "Logs | summarize entries=count(), first=min(timestamp), last=max(timestamp) by file, level | order by file asc, entries desc"),
+            "Logs | summarize entries=count(), firstSeen=min(timestamp), lastSeen=max(timestamp) by file, level | order by file asc, entries desc"),
         new("build-issues", "Build warnings and errors grouped by code.", [new("path", "path", "A saved dotnet/MSBuild build output file."), Top(30)],
             new() { ["Build"] = "build:{path}" },
-            "Build | summarize count=count(), files=dcount(file), example=take_any(message) by severity, code | order by severity asc, count desc | take {top}"),
+            "Build | summarize occurrences=count(), files=dcount(file), example=take_any(message) by severity, code | order by severity asc, occurrences desc | take {top}"),
         new("churn-hotspots", "Files changed in the most commits (likely risky or unstable code).", [new("repo", "path", "Repository directory.", "."), new("days", "int", "Look-back window in days.", "90", 1, 36_500), Top(20)],
             new() { ["Git"] = "git:{repo}?days={days}" },
             "Git | where file != '' | summarize commits=dcount(commit), authors=dcount(author), added=sum(added), deleted=sum(deleted) by file | order by commits desc | take {top}"),
         new("eventlog-errors", "Windows Event Log errors grouped by provider and event id.", [new("log", "name", "Event log name.", "Application"), new("hours", "int", "Look-back window in hours.", "24", 1, 8760), Top(20)],
             new() { ["Events"] = "eventlog:{log}?hours={hours}" },
-            "Events | where level == 'error' or level == 'critical' | summarize count=count(), last=max(timestamp), example=take_any(message) by provider, eventId | order by count desc | take {top}"),
+            "Events | where level == 'error' or level == 'critical' | summarize occurrences=count(), lastSeen=max(timestamp), example=take_any(message) by provider, eventId | order by occurrences desc | take {top}"),
     ];
 
     private static readonly Regex Placeholder = new(@"\{([a-z]+)\}", RegexOptions.CultureInvariant);
