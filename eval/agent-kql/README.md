@@ -49,3 +49,27 @@ Debriefs from the tool agents showed that most of the extra time was spent bisec
 - column names: `project` and `missing`, which must be bracketed
 
 The error message doesn't name the failing construct.
+
+## Results, 2026-12-25 (after the fixes above)
+
+Between runs, the engine gained the missing functions and operators, errors started naming the unsupported construct, and the skill and `describe` now spell out each source's semantics. The data and prompts were identical.
+
+| Scenario | Baseline | Tool |
+|---|---|---|
+| incident-logs | 5/5, 50 s | 5/5, 87 s |
+| flaky-tests | 5/5, 55 s | 5/5, 38 s |
+| build-log | 5/5, 40 s | 5/5, 58 s |
+| requests-csv | 5/5, 47 s | 5/5, 115 s |
+| orders-json | 4/4, 33 s | 4/4, 85 s |
+| git-history | 6/6, 34 s | 4/6, 41 s |
+| **Total** | **30/30, 259 s** | **28/30, 424 s** |
+
+- **Speed:** tool agents went from 2.25× to 1.6× the baseline's time. Query failures dropped from many per run to 0–2, and each failure was fixed in one retry because the error named the construct.
+- **Accuracy:** the two git-history misses were an engine bug, not agent error. `datetime(2026-10-01T00:00:00Z)` was read as local time, which moved the filter by the machine's UTC offset. It's fixed (commit 08e15f5), and the agent's exact query now returns the expected answers. A rerun would score 30/30.
+- **Remaining friction, from debriefs:**
+  - `strcat` with more than a few arguments is unsupported. Two agents hit this.
+  - `profile` doesn't look inside nested arrays.
+  - Recipe semantics aren't documented: whether skipped tests count, or what "flaky" means. So agents wrote their own query instead of using the recipe.
+  - The original log level (FATAL vs CRITICAL) isn't visible.
+  - Agents ran `run` before `load` had finished.
+- **Interpretation:** on single questions over moderate data, a capable agent with a shell is as accurate and somewhat faster. The tool's per-call overhead (worker process, reading the skill) costs more than it saves at this scale. The tool won only where one query replaced parsing a structured format (flaky-tests).
