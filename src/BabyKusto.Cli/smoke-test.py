@@ -19,6 +19,10 @@ with tempfile.TemporaryDirectory(prefix="agent-kql-test-") as tmp:
                                 capture_output=True, text=True, timeout=40)
         if ok:
             assert result.returncode == 0, result.stderr
+            if args == ("demo",):
+                query, output = result.stdout.splitlines()
+                assert "Builds" in json.loads(query)["query"]
+                return json.loads(output)
             return json.loads(result.stdout)
         assert result.returncode != 0 and not result.stdout, result
         return json.loads(result.stderr)
@@ -45,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="agent-kql-test-") as tmp:
     result = run("query", "all.kql", "T=data.json")
     assert len(result["rows"]) == 1000 and result["truncated"]
     (work / "invalid.kql").write_text("T | project unknown_column", encoding="utf-8")
-    assert "Query failed" in run("query", "invalid.kql", "T=data.json", ok=False)["error"]
+    assert "unknown_column" in run("query", "invalid.kql", "T=data.json", ok=False)["diagnostics"][0]["message"]
 
     import_columns = [{"name": "Status", "type": "string"}, {"name": "DurationMs", "type": "long"}]
     (work / "schema.json").write_text(json.dumps(import_columns), encoding="utf-8")
