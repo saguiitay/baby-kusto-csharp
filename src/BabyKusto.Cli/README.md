@@ -34,6 +34,7 @@ It exposes six tools: `kql_query`, `kql_profile`, `kql_recipe`, `kql_load`, `kql
 ```sh
 agent-kql recipes                                        # list ready-made analyses
 agent-kql recipe log-errors path=logs\*.log              # run one; the response includes the KQL it used
+agent-kql recipe git-history repo=. branch=main since=2026-01-01 top=5  # non-merge totals, authors, files and additions
 agent-kql profile export.json                            # columns, nulls, distinct values, top values, JSON keys, sample rows
 agent-kql run "Logs | where level == 'error' | summarize n=count() by pattern | order by n desc | take 10" Logs=log:logs
 agent-kql load Before=processes                          # capture into the session…
@@ -59,7 +60,7 @@ Bind a table as `Table=source`. `Processes` and `Perf` bind automatically when a
 | `log:<file\|dir\|glob>` | `file, line, timestamp, level, message, pattern, props` | Text and JSON-lines logs; a directory or glob reads only that folder. An entry starts at a line with a leading timestamp, and stack-trace lines are joined into it. `timestamp` is UTC. `level` is normalized to trace, debug, info, warning, error or critical (`fatal`/`crit` become critical, `err`/`fail` become error). `pattern` replaces numbers, ids and quoted values so similar messages group together. |
 | `build:<file>` | `projectName, file, line, column, severity, code, message` | Saved dotnet/MSBuild output, one row per distinct diagnostic. Repeats from the end-of-build summary and from each target framework are removed. `projectName` is the path in the trailing `[...]` (a `.sln` for solution-level NuGet diagnostics). |
 | `tests:<file\|dir\|glob>` | `resultsFile, suite, name, fullName, outcome, durationMs, startTime, message, stackTrace` | `.trx` and JUnit `.xml` files. A directory reads only its own files, not subfolders. `outcome` is passed, failed (including error and timeout), skipped or other. Pass several runs to find flaky tests. |
-| `git:<repo>[?max=2000&days=N]` | `commit, author, timestamp, subject, file, added, deleted, isMerge` | History of HEAD, newest first. `timestamp` is the author date in UTC. Merge and empty commits have one row with an empty `file`, so count commits with `dcount(commit)`. Reads at most `max` commits and warns when it hits the limit. Needs `git` on the PATH. |
+| `git:<repo>[?branch=main&since=YYYY-MM-DD&max=2000]` | `commit, author, timestamp, subject, file, added, deleted, isMerge` | Local branch (default HEAD), including merged ancestors. Scans at most `max` commits before filtering UTC author date by inclusive `since` (date or `YYYY-MM-DDTHH:mm:ssZ`) or `days=N`. One row per changed file; empty and merge commits have `file == ""`. Use `dcount(commit)`, not `count()`. Needs Git on PATH. |
 | `eventlog:<name>[?hours=24&max=5000]` | `timestamp, logName, level, provider, eventId, message` | Windows only. |
 | `.csv` `.tsv` `.jsonl` `.ndjson` `.json` | inferred | Streamed. Column types are inferred from the first 1000 records, and nested JSON becomes `dynamic` (use member access and `mv-expand`). Missing string values are `""`; missing numbers are null. Use a `csv:`, `tsv:`, `jsonl:` or `json:` prefix for other file extensions. |
 | `snapshot:<file.json>` | from the file | A saved `{columns, rows, metadata}` snapshot. |

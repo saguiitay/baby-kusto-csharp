@@ -179,7 +179,8 @@ public class SourceTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, "a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n");
         File.WriteAllBytes(Path.Combine(_dir, "img.bin"), [0, 1, 2, 0, 255, 0]);
         Git("add", ".");
-        Git("commit", "-q", "-m", "first");
+        Git("commit", "-q", "--date=2001-01-01T00:00:00Z", "-m", "first");
+        Git("branch", "initial");
         Directory.CreateDirectory(Path.Combine(_dir, "sub"));
         Git("mv", "a.txt", "sub/b.txt");
         File.WriteAllText(Path.Combine(_dir, "sub", "b.txt"), "1\n2\n3\n4\n5\n6\n7\nchanged\n");
@@ -209,6 +210,15 @@ public class SourceTests : IDisposable
 
         // Repeated enumeration sees the same captured data.
         Read(table).Should().HaveCount(rows.Count);
+
+        SourceTable History(string options) => GitSource.Open(SourceSpec.Parse($"git:{_dir}?{options}"), "Git", long.MaxValue, default);
+        Read(History("branch=initial&since=2001-01-01T00:00:00Z")).Should().HaveCount(2);
+        Read(History("branch=initial&since=2001-01-02")).Should().BeEmpty();
+        Read(History("days=1")).Should().HaveCount(4);
+        var invalid = () => History("branch=initial~1");
+        invalid.Should().Throw<ArgumentException>();
+        var conflicting = () => History("days=1&since=2001-01-01");
+        conflicting.Should().Throw<ArgumentException>();
     }
 
     [Fact]

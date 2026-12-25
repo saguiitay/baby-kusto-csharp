@@ -230,6 +230,20 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task GitHistory_CountsCommitsOnceButSumsAllFileChanges()
+    {
+        var csv = Write("changes.csv", "commit,author,file,added,isMerge\na,Lee,x,3,false\na,Lee,y,4,false\nb,Kim,x,5,false\nc,Kim,,100,true\n");
+        var request = Recipes.Expand("git-history", new Dictionary<string, string> { ["branch"] = "main", ["since"] = "2026-01-01" });
+        request.Bindings = [new Binding("Git", csv)];
+        var json = JsonSerializer.SerializeToElement(await Worker.ExecuteAsync(request, CancellationToken.None), Json.Options);
+        var results = json.GetProperty("results");
+        results[0].GetProperty("rows")[0][0].GetInt64().Should().Be(2);
+        results[1].GetProperty("rows").EnumerateArray().Should().OnlyContain(row => row[1].GetInt64() == 1);
+        results[2].GetProperty("rows")[0][1].GetInt64().Should().Be(2);
+        results[3].GetProperty("rows")[0][1].GetInt64().Should().Be(7);
+    }
+
+    [Fact]
     public async Task Query_Batch_ReturnsOneResultPerStatement()
     {
         var csv = Write("batch.csv", "s,n\na,1\nb,2\n");

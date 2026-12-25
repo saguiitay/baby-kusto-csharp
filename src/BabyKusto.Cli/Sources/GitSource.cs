@@ -19,9 +19,18 @@ internal static class GitSource
 
     public static SourceTable Open(SourceSpec spec, string name, long maxRows, CancellationToken ct)
     {
-        spec.RejectUnknownOptions("max", "days");
+        spec.RejectUnknownOptions("max", "days", "branch", "since");
         var max = spec.IntOption("max", 2000, 1, 1_000_000);
         int? days = spec.Options.ContainsKey("days") ? spec.IntOption("days", 0, 1, 36_500) : null;
+        DateTime? since = days.HasValue ? DateTime.UtcNow.AddDays(-days.Value) : null;
+        if (spec.Options.TryGetValue("since", out var raw))
+        {
+            if (days.HasValue) throw new ArgumentException("Use either since or days, not both.");
+            if (!DateTime.TryParseExact(raw, ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm:ss'Z'"], CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date))
+                throw new ArgumentException("Use since=YYYY-MM-DD or since=YYYY-MM-DDTHH:mm:ssZ (UTC author date).");
+            since = date;
+        }
         var dir = Path.GetFullPath(spec.Path);
         if (!Directory.Exists(dir)) throw new ArgumentException($"Directory not found: {spec.Path}");
 
@@ -29,7 +38,15 @@ internal static class GitSource
         if (code != 0 || output.Trim() != "true")
             throw new ArgumentException($"{spec.Path} is not inside a git work tree. {error.Trim()}".Trim());
 
-        return new SourceTable(name, spec.Text, SourceCatalog.GitColumns, SourceTable.Cached(stats => Collect(dir, max, days, stats, ct)), maxRows);
+        string? revision = null;
+        if (spec.Options.TryGetValue("branch", out var branch))
+        {
+            revision = "refs/heads/" + branch;
+            if (RunGit(dir, ["check-ref-format", revision], ct).Code != 0)
+                throw new ArgumentException($"Invalid local branch name: {branch}");
+        }
+
+        return new SourceTable(name, spec.Text, SourceCatalog.GitColumns, SourceTable.Cached(stats => Collect(dir, max, days, since, revision, stats, ct)), maxRows);
     }
 
     private static ProcessStartInfo StartInfo(string dir, IEnumerable<string> args)
@@ -74,17 +91,18 @@ internal static class GitSource
         return (process.ExitCode, output, error.GetAwaiter().GetResult());
     }
 
-    private static List<object?[]> Collect(string dir, int max, int? days, SourceStats stats, CancellationToken ct)
+    private static List<object?[]> Collect(string dir, int max, int? days, DateTime? since, string? revision, SourceStats stats, CancellationToken ct)
     {
         var args = new List<string>
         {
             "log", "--no-color", "--numstat", "-M", "-n", max.ToString(CultureInfo.InvariantCulture),
             $"--format={RecordSeparator}%H{FieldSeparator}%an{FieldSeparator}%aI{FieldSeparator}%P{FieldSeparator}%s",
         };
-        if (days is { } d) args.Add("--since=" + DateTime.UtcNow.AddDays(-d).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+        if (revision != null) args.Add(revision);
+        args.Add("--");
 
         var rows = new List<object?[]>();
-        long commits = 0, binary = 0;
+        long scanned = 0, commits = 0, binary = 0;
         using var process = Start(StartInfo(dir, args));
         var error = process.StandardError.ReadToEndAsync(ct);
         try
@@ -106,6 +124,13 @@ internal static class GitSource
                     var f = line[1..].Split(FieldSeparator, 5);
                     if (f.Length < 5) throw new InvalidOperationException("Unexpected git log output.");
                     DateTime? timestamp = DateTimeOffset.TryParse(f[2], CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t.UtcDateTime : null;
+                    scanned++;
+                    // git log --since uses committer dates and can prune ancestors with newer author dates.
+                    if (since.HasValue && !(timestamp >= since))
+                    {
+                        header = null;
+                        continue;
+                    }
                     header = [f[0], f[1], timestamp, f[4], f[3].Contains(' ')];
                     headerHasFiles = false;
                     commits++;
@@ -137,10 +162,11 @@ internal static class GitSource
         }
 
         stats.Metadata["commits"] = commits;
+        stats.Metadata["rowUnit"] = "file change (dcount(commit) for commits)";
         stats.Metadata["maxCommits"] = (long)max;
         if (days != null) stats.Metadata["days"] = (long)days.Value;
         if (binary > 0) stats.Metadata["binaryFileChanges"] = binary;
-        if (commits >= max)
+        if (scanned >= max)
             stats.Warnings.Add($"Commit limit reached (max={max}); older history is not included. Add ?max=N to the git source to read more.");
         return rows;
     }

@@ -26,7 +26,7 @@ Answer several questions in **one batched `run`**: separate tabular statements w
 - **log:** an entry starts at a line with a leading timestamp; stack traces join the entry. `timestamp` is UTC. `level` is normalized (`fatal`/`crit` → `critical`, `err`/`fail` → `error`, `warn` → `warning`, none → empty). `pattern` replaces numbers, ids and quoted values (for JSON logs it's the message template). Serilog/JSON-lines logs are parsed; other fields are in `props`.
 - **build:** one row per distinct diagnostic; summary and per-framework repeats are already removed, so count rows. `projectName` is the path in the trailing `[...]` (the `.sln` for solution-level NuGet diagnostics).
 - **tests:** one row per test per results file; `outcome` is passed, failed (incl. error/timeout), skipped or other.
-- **git:** HEAD history (all ancestors), author date in UTC. Merge and empty commits have one row with `file == ""` (`isMerge` marks merges); count commits with `dcount(commit)`. Default `max=2000` commits, with a warning if reached.
+- **git:** `agent-kql recipe git-history repo=. branch=main since=2026-01-01 top=5` returns non-merge totals, top authors, files and authors by additions. For custom queries bind `'G=git:.?branch=main&since=2026-01-01'`. UTC author date inclusive; default HEAD, max 2000 commits before filtering. One row per file change (merge/empty: `file == ""`); count commits with `dcount(commit)`, never `count()`.
 - **CSV/JSON:** types inferred from the first 1000 records. Missing strings are `""` (use `isempty`), missing numbers are null. Nested JSON is `dynamic` (use `.field`, `mv-expand`).
 
 ## KQL in BabyKusto

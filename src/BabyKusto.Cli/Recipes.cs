@@ -75,6 +75,14 @@ internal static class Recipes
         new("build-issues", "Distinct build diagnostics (already deduplicated) grouped by severity and code: occurrences = distinct diagnostics, files = distinct files.", [new("path", "path", "A saved dotnet/MSBuild build output file."), Top(30)],
             new() { ["Build"] = "build:{path}" },
             "Build | summarize occurrences=count(), files=dcount(file), example=take_any(message) by severity, code | order by severity asc, occurrences desc | take {top}"),
+        new("git-history", "Non-merge activity since a UTC author date: totals, authors by distinct commits, files by distinct commits, authors by lines added.",
+            [new("repo", "path", "Repository directory.", "."), new("branch", "path", "Local branch."), new("since", "path", "Inclusive UTC date YYYY-MM-DD or YYYY-MM-DDTHH:mm:ssZ."), new("max", "int", "Commits to scan before filtering.", "2000", 1, 1_000_000), Top(10)],
+            new() { ["Git"] = "git:{repo}?branch={branch}&since={since}&max={max}" },
+            "let G = Git | where isMerge == false; " +
+            "G | summarize commits=dcount(commit), authors=dcount(author); " +
+            "G | summarize commits=dcount(commit) by author | top {top} by commits desc; " +
+            "G | where file != '' | summarize commits=dcount(commit) by file | top {top} by commits desc; " +
+            "G | where isnotnull(added) | summarize linesAdded=sum(added) by author | top {top} by linesAdded desc"),
         new("churn-hotspots", "Files changed in the most non-merge commits within the last N days of HEAD history (author date): commits, authors, lines added/deleted.", [new("repo", "path", "Repository directory.", "."), new("days", "int", "Look-back window in days.", "90", 1, 36_500), Top(20)],
             new() { ["Git"] = "git:{repo}?days={days}" },
             "Git | where file != '' | summarize commits=dcount(commit), authors=dcount(author), added=sum(added), deleted=sum(deleted) by file | order by commits desc | take {top}"),
