@@ -37,19 +37,42 @@ internal static partial class TabularSource
         var format = spec.Kind;
 
         var fields = new List<string>();
-        var sample = new List<IReadOnlyDictionary<string, object?>>();
-        foreach (var record in Records(format, path))
-        {
-            foreach (var key in record.Keys)
-                if (!fields.Contains(key) && (format is "csv" or "tsv" || fields.Count < 64)) fields.Add(key);
-            sample.Add(record);
-            if (sample.Count == SampleSize) break;
-        }
-        if (fields.Count == 0) throw new ArgumentException($"No records or fields found in {spec.Path}.");
-        if (fields.Count > 64) throw new ArgumentException("Input has more than 64 columns; export fewer fields.");
-
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var columns = fields.Select(f => new ColumnDef(UniqueIdentifier(f, used), InferType(sample.Select(r => r.GetValueOrDefault(f))))).ToArray();
+        int sampled;
+        ColumnDef[] columns;
+        if (format is "csv" or "tsv")
+        {
+            using var stream = OpenRead(path);
+            using var text = new StreamReader(stream);
+            using var csv = new CsvReader(text, format == "csv" ? ',' : '\t');
+            if (csv.Read(out _)) fields.AddRange(csv.GetFields());
+            if (fields.Distinct(StringComparer.Ordinal).Count() != fields.Count) throw new ArgumentException("Header fields must be unique.");
+            if (fields.Count > 64) throw new ArgumentException("Input has more than 64 columns; export fewer fields.");
+            var candidates = new CsvType[fields.Count];
+            sampled = 0;
+            while (sampled < SampleSize && csv.Read(out var malformed))
+            {
+                if (malformed || csv.FieldCount != fields.Count) continue;
+                for (int i = 0; i < candidates.Length; i++) candidates[i].Observe(csv[i]);
+                sampled++;
+            }
+            columns = fields.Select((f, i) => new ColumnDef(UniqueIdentifier(f, used), candidates[i].Type)).ToArray();
+        }
+        else
+        {
+            var sample = new List<IReadOnlyDictionary<string, object?>>();
+            foreach (var record in Records(format, path))
+            {
+                foreach (var key in record.Keys)
+                    if (fields.Count < 64 && !fields.Contains(key)) fields.Add(key);
+                sample.Add(record);
+                if (sample.Count == SampleSize) break;
+            }
+            sampled = sample.Count;
+            columns = fields.Select(f => new ColumnDef(UniqueIdentifier(f, used), InferType(sample.Select(r => r.GetValueOrDefault(f))))).ToArray();
+        }
+        if (sampled == 0 || fields.Count == 0) throw new ArgumentException($"No records or fields found in {spec.Path}.");
+
         var renamed = fields.Select((f, i) => (f, columns[i].name)).Where(x => x.f != x.name).ToDictionary(x => x.name, x => x.f);
 
         var cache = FileCache.For(path, format, maxBytes);
@@ -57,7 +80,7 @@ internal static partial class TabularSource
         {
             if (cache?.TryRead(columns, stats) is { } cached) return cached;
             stats.Metadata["format"] = format;
-            stats.Metadata["inferredFromRecords"] = (long)sample.Count;
+            stats.Metadata["inferredFromRecords"] = (long)sampled;
             if (renamed.Count > 0) stats.Metadata["renamedColumns"] = renamed;
             var reader = new ChunkReader(fields, columns, stats, cache);
             return format is "csv" or "tsv"
@@ -86,7 +109,9 @@ internal static partial class TabularSource
             if (!csv.Read(out _)) yield break;
             var headers = csv.GetFields();
             if (headers.Distinct(StringComparer.Ordinal).Count() != headers.Length) throw new ArgumentException("Header fields must be unique.");
-            var target = headers.Select(h => fields.IndexOf(h)).ToArray();
+            var positions = new Dictionary<string, int>(fields.Count, StringComparer.Ordinal);
+            for (int i = 0; i < fields.Count; i++) positions.Add(fields[i], i);
+            var target = Array.ConvertAll(headers, h => positions.GetValueOrDefault(h, -1));
 
             long records = 0, bad = 0;
             var kinds = _writer.Kinds;
@@ -288,28 +313,32 @@ internal static partial class TabularSource
     private static FileStream OpenRead(string path) =>
         new(path, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.ReadWrite, BufferSize = 1 << 16, Options = FileOptions.SequentialScan });
 
-    /// <summary>Yields the first records as field→value maps for type inference. CSV values are strings; JSON values are JsonElements.</summary>
+    private struct CsvType
+    {
+        private string? _type;
+        public readonly string Type => _type ?? "string";
+
+        public void Observe(ReadOnlySpan<char> value)
+        {
+            if (value.IsEmpty || _type == "string") return;
+            if (_type is null or "long" && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                _type = "long";
+            else if (_type is null or "long" or "real" && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d))
+                _type = "real";
+            else if (_type is null or "bool" && bool.TryParse(value, out _))
+                _type = "bool";
+            else if (_type is null or "datetime" && IsoDateTime.IsMatch(value))
+                _type = "datetime";
+            else
+                _type = "string";
+        }
+    }
+
     private static IEnumerable<IReadOnlyDictionary<string, object?>> Records(string format, string path)
     {
         using var stream = OpenRead(path);
         switch (format)
         {
-            case "csv" or "tsv":
-            {
-                using var text = new StreamReader(stream);
-                using var csv = new CsvReader(text, format == "csv" ? ',' : '\t');
-                if (!csv.Read(out _)) yield break;
-                var headers = csv.GetFields();
-                if (headers.Distinct(StringComparer.Ordinal).Count() != headers.Length) throw new ArgumentException("Header fields must be unique.");
-                while (csv.Read(out var malformed))
-                {
-                    if (malformed || csv.FieldCount != headers.Length) continue;
-                    var record = new Dictionary<string, object?>(headers.Length, StringComparer.Ordinal);
-                    for (var i = 0; i < headers.Length; i++) record[headers[i]] = csv.GetString(i);
-                    yield return record;
-                }
-                break;
-            }
             case "jsonl":
             {
                 using var reader = new StreamReader(stream);

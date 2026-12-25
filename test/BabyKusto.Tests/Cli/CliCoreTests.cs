@@ -78,6 +78,16 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public void Csv_SamplingWidensNumbersAndIgnoresEmptyAndMalformedFields()
+    {
+        var path = Write("types.tsv", "n\tflag\tt\tempty\tmixed\n1\ttrue\t2026-01-01\t\t7\nbad\trow\n2.5\t\t\t\tfalse\n");
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+        table.Columns.Select(c => c.type).Should().Equal("real", "bool", "datetime", "string", "string");
+        table.Rows().Last().Should().Equal(2.5, null, null, "", "false");
+        table.Stats.Metadata["inferredFromRecords"].Should().Be(2L);
+    }
+
+    [Fact]
     public void Csv_ValuesNotMatchingSampledType_BecomeNullAndAreReported()
     {
         var lines = Enumerable.Range(1, TabularSource.SampleSize).Select(i => $"{i},a").Append("oops,b");
