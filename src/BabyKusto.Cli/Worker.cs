@@ -89,11 +89,19 @@ internal static class Worker
         if (tables.Count == 0)
             throw new ToolException("No table bound. Reference Processes or Perf, a session table, or bind Table=source.", new { sessionTables = session.Tables.Keys, sources = SourceCatalog.Kinds.Select(k => k.Form) });
 
-        var analyzed = KustoCode.ParseAndAnalyze(query, GlobalState.Default.WithDatabase(new DatabaseSymbol("db", tables.Values.Select(t => t.Type).ToArray())));
+        var globals = GlobalState.Default.WithDatabase(new DatabaseSymbol("db", tables.Values.Select(t => t.Type).ToArray()));
+        var analyzed = KustoCode.ParseAndAnalyze(query, globals);
         var diagnostics = analyzed.GetDiagnostics().Where(d => d.Severity == "Error")
             .Select(d => new { position = d.Start, near = Near(query, d.Start), message = d.Message }).Take(5).ToArray();
         if (diagnostics.Length > 0)
-            throw new ToolException("Query is invalid.", new { diagnostics, tables = Schemas(tables), sessionTables = session.Tables.Keys.Where(k => !tables.ContainsKey(k)) });
+        {
+            var schemas = Schemas(tables);
+            var sessions = session.Tables.Keys.Where(k => !tables.ContainsKey(k));
+            var suggestion = SuggestQuery(query, diagnostics[0].position, globals, tables);
+            throw new ToolException("Query is invalid.", suggestion == null
+                ? new { diagnostics, tables = schemas, sessionTables = sessions }
+                : new { diagnostics, tables = schemas, sessionTables = sessions, suggestedQuery = suggestion });
+        }
 
         var engine = new BabyKustoEngine();
         foreach (var t in tables.Values) engine.AddGlobalTable(t);
@@ -228,6 +236,53 @@ internal static class Worker
         var start = Math.Clamp(position - 20, 0, query.Length);
         var end = Math.Clamp(position + 30, start, query.Length);
         return query[start..end];
+    }
+
+    // Only offer a single, unambiguous identifier edit that passes analysis. Never run a suggestion.
+    private static string? SuggestQuery(string query, int start, GlobalState globals, Dictionary<string, SourceTable> tables)
+    {
+        if ((uint)start >= query.Length) return null;
+        var end = start;
+        while (end < query.Length && (char.IsAsciiLetterOrDigit(query[end]) || query[end] == '_')) end++;
+        if (end == start || end - start > 128) return null;
+        var name = query[start..end];
+        var function = query.AsSpan(end).TrimStart().StartsWith("(");
+        IEnumerable<string> names = function
+            ? BabyKustoCapabilities.ScalarFunctions.Concat(BabyKustoCapabilities.AggregateFunctions)
+            : tables.Keys.Concat(tables.Values.SelectMany(t => t.Columns.Select(c => c.name)));
+        var candidates = names.Distinct(StringComparer.Ordinal).ToArray();
+        var matches = candidates.Where(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length == 0 && function)
+        {
+            matches = name.ToLowerInvariant() switch
+            {
+                "lower" => ["tolower"],
+                "upper" => ["toupper"],
+                "length" => ["strlen"],
+                "mean" => ["avg"],
+                "if" => ["iff"],
+                _ => []
+            };
+        }
+        if (matches.Length == 0 && name.Length >= 3)
+            matches = candidates.Where(n => OneEdit(name, n)).Take(2).ToArray();
+        if (matches.Length != 1 || !Snapshots.IsIdentifier(matches[0])) return null;
+        var replacement = matches[0] == name && !function ? $"['{name}']" : matches[0];
+        var corrected = query[..start] + replacement + query[end..];
+        if (corrected == query || corrected.Length > MaxQueryChars) return null;
+        return KustoCode.ParseAndAnalyze(corrected, globals).GetDiagnostics().Any(d => d.Severity == "Error") ? null : corrected;
+    }
+
+    private static bool OneEdit(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
+    {
+        if (a.Length > b.Length) return OneEdit(b, a);
+        if (b.Length - a.Length > 1) return false;
+        int i = 0;
+        while (i < a.Length && a[i] == b[i]) i++;
+        if (a.Length != b.Length) return a[i..].SequenceEqual(b[(i + 1)..]);
+        if (i == a.Length) return false;
+        return a[(i + 1)..].SequenceEqual(b[(i + 1)..]) ||
+            (i + 1 < a.Length && a[i] == b[i + 1] && a[i + 1] == b[i] && a[(i + 2)..].SequenceEqual(b[(i + 2)..]));
     }
 
     private static string RewriteHint(string construct) => construct switch

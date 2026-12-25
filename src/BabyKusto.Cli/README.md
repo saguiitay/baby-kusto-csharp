@@ -49,6 +49,8 @@ agent-kql describe                                       # sources, schemas, com
 - **Batches:** separate several tabular statements with `;` to answer several questions in one call (`let` statements are shared). The output then has `results: [{columns, rows, rowCount, truncated}, ...]` in statement order.
 - **Output:** results print to stdout as `{columns, rows, rowCount, truncated, inputs, warnings}`. Errors print to stderr as JSON with exit code 2. A query error includes the analyzer's diagnostics and the bound table schemas.
 
+For an unambiguous typo, case mismatch or common function alias, error JSON may include `suggestedQuery`. The replacement passes Kusto analysis but has not been executed. Check the intended column and semantics before retrying with the original bindings.
+
 ### Answer related questions in one call
 
 Bind each source once. Put shared filters in `let` statements and return a small table per question. For example, save this as `errors.kql` and run `agent-kql query errors.kql R=requests.csv`:

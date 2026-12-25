@@ -313,6 +313,31 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Query_SuggestsExecutableUnambiguousCorrectionsWithoutChangingLiterals()
+    {
+        var csv = Write("hints.csv", "endpoint,cat,cut\nabc,1,2\n");
+        var request = new WorkerRequest { Bindings = [new Binding("T", csv)] };
+        foreach (var (bad, good) in new[]
+        {
+            ("T | project endpiont", "T | project endpoint"),
+            ("T | where ENDPOINT == 'ENDPOINT'", "T | where endpoint == 'ENDPOINT'"),
+            ("T | project x=lower(endpoint)", "T | project x=tolower(endpoint)"),
+        })
+        {
+            request.Query = bad;
+            var failure = await Worker.RespondAsync(request, default);
+            failure.ExitCode.Should().NotBe(0);
+            request.Query = JsonNode.Parse(failure.Stderr)!["suggestedQuery"]!.GetValue<string>();
+            request.Query.Should().Be(good);
+            (await Worker.RespondAsync(request, default)).ExitCode.Should().Be(0);
+        }
+        request.Query = "T | project cot";
+        var ambiguous = await Worker.RespondAsync(request, default);
+        ambiguous.ExitCode.Should().NotBe(0);
+        ambiguous.Stderr.Should().NotContain("suggestedQuery");
+    }
+
+    [Fact]
     public async Task Query_UnsupportedConstruct_IsNamedInTheError()
     {
         var csv = Write("u.csv", "s\na-b\n");
