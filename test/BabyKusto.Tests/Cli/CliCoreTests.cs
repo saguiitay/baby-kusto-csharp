@@ -242,6 +242,34 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task HttpRecipes_FilterDroppedRequestsAndKeepUnmatchedVersionsAndHours()
+    {
+        var requests = Write("http.csv", """
+            timestamp,status,endpoint,userId,service,version,latencyMs
+            2026-01-01T00:00:00Z,599,/a,u,Api,v2,50
+            2026-01-01T00:10:00Z,200,/a,u,api,v1,20
+            2026-01-01T00:20:00Z,,/a,z,api,v2,15
+            2026-01-01T01:00:00Z,500,/b,u,API,v2,10
+            """);
+        var args = new Dictionary<string, string> { ["requests"] = requests, ["minRequests"] = "2" };
+        var http = JsonSerializer.SerializeToElement(await Worker.ExecuteAsync(Recipes.Expand("http-requests", args), default), Json.Options).GetProperty("results");
+        http[0].GetProperty("rows")[0][0].GetInt64().Should().Be(3);
+        http[1].GetProperty("rows").GetArrayLength().Should().Be(1);
+        http[1].GetProperty("rows")[0][3].GetDouble().Should().Be(50);
+        http[3].GetProperty("rows")[0][0].GetInt64().Should().Be(1);
+
+        args.Remove("minRequests");
+        args["deploys"] = Write("deploys.csv", "service,version,author\nApi,v1,Ada\n");
+        args["path"] = Write("app.log", "2026-01-01T00:00:00Z ERROR System.TimeoutException: expired\n");
+        var triage = JsonSerializer.SerializeToElement(await Worker.ExecuteAsync(Recipes.Expand("service-triage", args), default), Json.Options).GetProperty("results");
+        triage[2].GetProperty("rows")[0][1].GetString().Should().Be("v2");
+        triage[2].GetProperty("rows")[1][2].GetString().Should().Be("Ada");
+        triage[3].GetProperty("rows")[0][1].GetDouble().Should().Be(20);
+        triage[4].GetProperty("rows")[0][0].GetString().Should().Be("System.TimeoutException");
+        triage[5].GetProperty("rows").EnumerateArray().Select(r => r[2].GetInt64()).Should().BeEquivalentTo(new long[] { 0, 1 });
+    }
+
+    [Fact]
     public async Task GitHistory_CountsCommitsOnceButSumsAllFileChanges()
     {
         var csv = Write("changes.csv", "commit,author,file,added,isMerge\na,Lee,x,3,false\na,Lee,y,4,false\nb,Kim,x,5,false\nc,Kim,,100,true\n");

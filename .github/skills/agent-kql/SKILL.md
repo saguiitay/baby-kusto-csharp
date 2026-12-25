@@ -13,6 +13,8 @@ Default to **one `run` per task**, not one per metric. Bind all inputs, share fi
 agent-kql run 'let E=L | where level in (''error'',''critical''); E | count; E | summarize n=count() by pattern | top 3 by n desc' 'L=log:logs\*'
 agent-kql run 'let E=R | where status between (500 .. 599); E | summarize n=count(), users=dcount(userId); E | summarize n=count() by endpoint | top 3 by n desc' R=requests.csv
 agent-kql schema R=requests.csv D=deploys.json
+agent-kql recipe http-requests requests=requests.csv minRequests=10000 top=3
+agent-kql recipe service-triage requests=requests.csv deploys=deploys.json path=app.log top=3
 agent-kql recipe git-history repo=. branch=main since=2026-01-01 top=5
 ```
 

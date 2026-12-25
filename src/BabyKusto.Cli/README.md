@@ -63,6 +63,13 @@ E | summarize n=count() by bin(timestamp,1h) | top 1 by n desc
 
 `results` contains the totals, endpoints and peak hour in order. Check `warnings` and `inputs` once for the whole batch. For MCP, send the same text in one `kql_query` with `tables: {"R":"requests.csv"}`.
 
+### HTTP recipes
+
+Both recipes use `timestamp` (UTC), numeric `status` and `endpoint`. They exclude null statuses and count 500 through 599 as failures. `top` defaults to 10.
+
+- `agent-kql recipe http-requests requests=requests.csv minRequests=10000 top=3` returns totals, endpoints ranked by failure rate, hours ranked by failure count, and distinct nonempty `userId` values affected. `minRequests` applies only to endpoint ranking (default 1).
+- `agent-kql recipe service-triage requests=requests.csv deploys=deploys.json path=app.log` also needs request `service`, `version`, `latencyMs` and deployment `service`, `version`, `author`. Returns totals, the highest-rate service, its top versions with matching authors, mean successful (2xx) latency by endpoint, top exception types and ERROR log counts during peak failure hours. Service names ignore case. Multiple deployments can match a version; log counts cover all services, not just the worst one.
+
 ## Sources
 
 Bind a table as `Table=source`. `Processes` and `Perf` bind automatically when a query references them, and session tables bind by name.
