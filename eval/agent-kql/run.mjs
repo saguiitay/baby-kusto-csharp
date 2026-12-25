@@ -56,15 +56,18 @@ for (const { id, variant, name } of pending) {
   const dir = path.join(root, 'runs', name);
   const work = path.join(dir, 'work');
   const traces = path.join(dir, 'calls');
+  const home = path.join(dir, 'home');
   const dataDir = path.join(root, 'data', id);
   const guide = path.join(work, 'guide.md');
   const outFile = path.join(work, 'answer.json');
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(traces);
+  fs.mkdirSync(home);
   if (variant !== 'baseline') fs.copyFileSync(skill, guide);
   const prompt = scenarios.find(s => s.id === id).prompt({ variant, dataDir, outFile, guide });
   fs.writeFileSync(path.join(dir, 'prompt.md'), prompt);
-  const args = ['-p', prompt, '--model', model, '--no-auto-update', '--disable-builtin-mcps',
+  const args = ['-p', prompt, '--model', model, '--no-auto-update', '--disable-builtin-mcps', '--sandbox',
+    '--add-dir', traces, '--add-dir', home,
     '--usage-output-file', path.join(dir, 'usage.json'), '--add-dir', dataDir,
     '--allow-tool', 'shell', '--allow-tool', 'write'];
   if (variant !== 'baseline') args.push('--add-dir', path.dirname(exe));
@@ -75,7 +78,7 @@ for (const { id, variant, name } of pending) {
   const child = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
     '$a = ConvertFrom-Json $env:AKQL_ARGS; Remove-Item Env:AKQL_ARGS; & copilot @a; exit $LASTEXITCODE'], {
     cwd: work, stdio: ['ignore', log, log],
-    env: { ...process.env, AKQL_ARGS: JSON.stringify(args), AKQL_TRACE_DIR: traces, AGENT_KQL_HOME: path.join(dir, 'home') },
+    env: { ...process.env, AKQL_ARGS: JSON.stringify(args), AKQL_TRACE_DIR: traces, AGENT_KQL_HOME: home },
   });
   const seconds = (performance.now() - start) / 1000;
   fs.closeSync(log);

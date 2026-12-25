@@ -28,7 +28,7 @@ node eval\agent-kql\generate.mjs $root
 node eval\agent-kql\run.mjs $root $model     # dry run: 33 sessions, no model calls
 ```
 
-**Live runs incur model charges and preapprove shell and write tools.** Use a disposable, isolated Windows environment with PowerShell 7, Node 22+, Git and authenticated Copilot CLI supporting `--usage-output-file`. Prompts are not a sandbox. Keep logs private. Use a fresh empty root per model, the same published binary and skill, and no globally configured KQL tools. Set `AKQL_EVAL_ONLY=a,b` before generation for a subset.
+**Live runs incur model charges and preapprove shell and write tools.** Use a disposable, isolated Windows environment with PowerShell 7, Node 22+, Git and authenticated Copilot CLI supporting `--usage-output-file` and `--sandbox`. The runner enables command sandboxing and grants access to the trial's fixture, trace and cache directories plus the CLI directory for KQL variants. Keep logs private. Use a fresh empty root per model, the same published binary and skill, and no globally configured KQL tools. Set `AKQL_EVAL_ONLY=a,b` before generation for a subset.
 
 ```powershell
 node eval\agent-kql\run.mjs $root $model --execute
