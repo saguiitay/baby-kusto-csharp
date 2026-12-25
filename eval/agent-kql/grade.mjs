@@ -1,6 +1,7 @@
 // Grades agent answers against the generated key.
 // Usage: node grade.mjs [root] [timings.json]
-// timings.json (optional): { "<scenario>.<variant>": { "seconds": n } } recorded by whoever ran the agents.
+// timings.json (optional): { "<scenario>.<variant>": { "seconds": n, "inputTokens": n, "outputTokens": n, "cost": n } }
+// recorded by whoever ran the agents (token and cost fields are optional; cost is in the runner's billing unit).
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -27,7 +28,8 @@ const check = (spec, actual) => {
 };
 
 const rows = [], details = [];
-const totals = { baseline: { score: 0, max: 0, seconds: 0, commands: 0, runs: 0 }, tool: { score: 0, max: 0, seconds: 0, commands: 0, runs: 0 } };
+const blank = () => ({ score: 0, max: 0, seconds: 0, commands: 0, runs: 0, inputTokens: 0, outputTokens: 0, cost: 0 });
+const totals = { baseline: blank(), tool: blank() };
 for (const [id, spec] of Object.entries(key)) {
   for (const variant of ['baseline', 'tool']) {
     const file = path.join(root, 'out', `${id}.${variant}.json`);
@@ -43,11 +45,12 @@ for (const [id, spec] of Object.entries(key)) {
     const t = timings[`${id}.${variant}`] ?? {};
     const tot = totals[variant];
     tot.score += score; tot.max += max; tot.seconds += t.seconds ?? 0; tot.commands += Number(answer?.commandsRun) || 0; tot.runs++;
-    rows.push({ scenario: id, variant, score: `${score}/${max}`, seconds: t.seconds ?? '', commands: answer?.commandsRun ?? '', answered: answer ? 'yes' : 'NO' });
+    tot.inputTokens += t.inputTokens ?? 0; tot.outputTokens += t.outputTokens ?? 0; tot.cost += t.cost ?? 0;
+    rows.push({ scenario: id, variant, score: `${score}/${max}`, seconds: t.seconds ?? '', commands: answer?.commandsRun ?? '', tokensIn: t.inputTokens ?? '', tokensOut: t.outputTokens ?? '', cost: t.cost ?? '', answered: answer ? 'yes' : 'NO' });
     if (wrong.length) details.push({ scenario: id, variant, wrong });
   }
 }
 console.table(rows);
-for (const [v, t] of Object.entries(totals)) console.log(`${v.padEnd(8)} correct ${t.score}/${t.max} (${((100 * t.score) / t.max).toFixed(0)}%), total ${t.seconds}s, ${t.commands} commands`);
+for (const [v, t] of Object.entries(totals)) console.log(`${v.padEnd(8)} correct ${t.score}/${t.max} (${((100 * t.score) / t.max).toFixed(0)}%), total ${t.seconds}s, ${t.commands} commands` + (t.inputTokens ? `, ${t.inputTokens} input / ${t.outputTokens} output tokens, cost ${+t.cost.toFixed(3)}` : ''));
 for (const d of details) { console.log(`\n${d.scenario} [${d.variant}]`); for (const w of d.wrong) console.log(`  - ${w}`); }
 fs.writeFileSync(path.join(root, 'results.json'), JSON.stringify({ rows, totals, details }, null, 2));

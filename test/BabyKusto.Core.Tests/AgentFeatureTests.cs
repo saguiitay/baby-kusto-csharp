@@ -37,6 +37,21 @@ b; (null); True; False; True; False; False; True
         }
 
         [Fact]
+        public void Aggregate_OverScalarLet_Works()
+        {
+            Test(@"
+let x = 7;
+datatable(g: string) [ 'a', 'a', 'b' ]
+| summarize n = count(), v = take_any(x), s = sum(x) by g
+", @"
+g:string; n:long; v:long; s:long
+------------------
+a; 2; 7; 14
+b; 1; 7; 7
+");
+        }
+
+        [Fact]
         public void Strcat_AcceptsManyArguments()
         {
             Test(@"

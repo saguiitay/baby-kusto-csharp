@@ -95,7 +95,9 @@ namespace BabyKusto.Core.Evaluation
                 // TODO: Some aggregate functions really want just a scalar input, e.g. `percentile(durationMs, 99)`.
                 // It is rather silly that we expand the second argument into a column, only for the aggregate implementation
                 // to then grab any value from it. In any case, this gets the job done for now...
-                int numRows = ((ColumnarResult)rawArguments.First(a => a.IsColumnar)).Column.RowCount;
+                // When every argument is scalar (e.g. take_any(someLet)), the group's chunk gives the row count.
+                var firstColumnar = rawArguments.FirstOrDefault(a => a.IsColumnar);
+                int numRows = firstColumnar != null ? ((ColumnarResult)firstColumnar).Column.RowCount : context.Chunk.RowCount;
                 for (int i = 0; i < rawArguments.Length; i++)
                 {
                     if (rawArguments[i] is ScalarResult scalarResult)

@@ -464,7 +464,105 @@ function genGit(dir) {
   };
 }
 
-const generators = { 'incident-logs': genLogs, 'flaky-tests': genTests, 'build-log': genBuild, 'requests-csv': genRequests, 'orders-json': genOrders, 'git-history': genGit };
+// ---------- 7. multi-question service triage (CSV + JSON + text log) ----------
+function genTriage(dir) {
+  const r = rng(707);
+  const start = Date.UTC(2026, 11, 18), hours = 72, end = start + hours * 3600000;
+  const services = { checkout: 0.006, catalog: 0.004, payments: 0.007, search: 0.003, accounts: 0.005 };
+  const people = ['Alex Kim', 'Dana Lee', 'Priya Shah', 'Tom Becker', 'Mia Chen'];
+  // Each service deploys a few versions; payments 5.0.0 is bad until the 5.0.1 hotfix.
+  const badFrom = start + 40 * 3600000 + 17 * 60000, badTo = badFrom + 5 * 3600000 + 25 * 60000;
+  const deploys = [];
+  for (const svc of Object.keys(services)) {
+    let t = start - 86400000;
+    const [maj, min] = [r.int(1, 4), r.int(0, 9)];
+    for (let i = 0; i < 4; i++) {
+      deploys.push({ service: svc, version: `${maj}.${min + i}.0`, deployedAt: t, author: r.pick(people) });
+      t += r.int(14, 24) * 3600000;
+    }
+  }
+  const pd = deploys.filter((d) => d.service === 'payments');
+  for (const d of pd) if (d.deployedAt >= badFrom - 86400000) d.deployedAt -= 3 * 86400000; // keep the bad window clean
+  const badVersion = '5.0.0', fixVersion = '5.0.1'; // generated versions are 1.x-4.x, so these are unique
+  deploys.push({ service: 'payments', version: badVersion, deployedAt: badFrom, author: 'Priya Shah' });
+  deploys.push({ service: 'payments', version: fixVersion, deployedAt: badTo, author: 'Tom Becker' });
+  deploys.sort((a, b) => a.deployedAt - b.deployedAt);
+  const versionAt = (svc, t) => { let v = null; for (const d of deploys) if (d.service === svc && d.deployedAt <= t) v = d.version; return v; };
+  fs.writeFileSync(path.join(dir, 'deploys.json'), JSON.stringify(deploys.map((d) => ({ ...d, deployedAt: new Date(d.deployedAt).toISOString() })), null, 2));
+
+  const endpoints = { checkout: ['/api/checkout', '/api/cart'], catalog: ['/api/products', '/api/products/{id}'], payments: ['/api/payments/authorize', '/api/payments/capture'], search: ['/api/search'], accounts: ['/api/login', '/api/profile'] };
+  const n = 400000;
+  const times = Array.from({ length: n }, () => start + Math.floor(r.next() * hours * 3600000)).sort((a, b) => a - b);
+  const w = new Writer(path.join(dir, 'requests.csv'));
+  w.line('timestamp,service,endpoint,status,latencyMs,version');
+  let valid = 0, err = 0, checkoutOkSum = 0, checkoutOk = 0;
+  const bySvc = {}, byVer = {}, byHour = {};
+  for (const t of times) {
+    const svc = r.weighted([['checkout', 25], ['catalog', 30], ['payments', 15], ['search', 20], ['accounts', 10]]);
+    const ep = r.pick(endpoints[svc]);
+    const version = versionAt(svc, t);
+    const shown = r.next() < 0.1 ? svc[0].toUpperCase() + svc.slice(1) : svc;
+    if (r.next() < 0.004) { w.line(`${new Date(t).toISOString()},${shown},${ep},,,${version}`); continue; }
+    const p = svc === 'payments' && version === badVersion ? 0.09 : services[svc];
+    const is5xx = r.next() < p;
+    const status = is5xx ? r.pick([500, 502, 503, 504]) : r.weighted([[200, 92], [201, 3], [400, 3], [404, 2]]);
+    const latency = Math.round((is5xx ? 1200 : 60) + r.next() * r.next() * 900);
+    w.line(`${new Date(t).toISOString()},${shown},${ep},${status},${latency},${version}`);
+    valid++;
+    const s = (bySvc[svc] ??= { total: 0, err: 0 }); s.total++;
+    const vk = `${svc}@${version}`; const v = (byVer[vk] ??= { total: 0, err: 0, svc, version }); v.total++;
+    if (is5xx) { err++; s.err++; v.err++; const h = new Date(t).toISOString().slice(0, 13); byHour[h] = (byHour[h] ?? 0) + 1; }
+    if (ep === '/api/checkout' && status >= 200 && status < 300) { checkoutOkSum += latency; checkoutOk++; }
+  }
+  w.close();
+  const svcRank = Object.entries(bySvc).map(([k, s]) => ({ k, rate: s.err / s.total })).sort((a, b) => b.rate - a.rate);
+  const worstSvc = svcRank[0].k;
+  const verRank = Object.values(byVer).filter((v) => v.svc === worstSvc).map((v) => ({ k: v.version, rate: v.err / v.total })).sort((a, b) => b.rate - a.rate);
+  const hourRank = Object.entries(byHour).map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n);
+  assertMargin('triage service', svcRank, 'rate'); assertMargin('triage version', verRank, 'rate'); assertMargin('triage hour', hourRank, 'n');
+  const worstHour = hourRank[0].k;
+
+  // Text log: ERROR entries carry an exception type; INFO lines sometimes mention "error" as a trap.
+  const lw = new Writer(path.join(dir, 'app.log'));
+  const exTypes = [['System.TimeoutException', 30], ['System.Net.Http.HttpRequestException', 22], ['System.InvalidOperationException', 18], ['System.Data.SqlClient.SqlException', 14], ['System.NullReferenceException', 9]];
+  const exCount = {};
+  let errInWorstHour = 0;
+  const logTimes = Array.from({ length: 160000 }, () => start + Math.floor(r.next() * hours * 3600000)).sort((a, b) => a - b);
+  for (const t of logTimes) {
+    const svc = r.pick(Object.keys(services));
+    const bad = svc === 'payments' && t >= badFrom && t < badTo;
+    const level = r.weighted([['INFO', 88], ['WARN', 8], ['ERROR', bad ? 30 : 3], ['DEBUG', 4]]);
+    const ts = textTs(t);
+    if (level === 'ERROR') {
+      const ex = bad && r.next() < 0.7 ? 'System.Net.Http.HttpRequestException' : r.weighted(exTypes);
+      exCount[ex] = (exCount[ex] ?? 0) + 1;
+      if (new Date(t).toISOString().slice(0, 13) === worstHour) errInWorstHour++;
+      lw.line(`${ts} ERROR [${svc}] Request ${r.guid()} failed: ${ex}: ${r.pick(['upstream call failed', 'operation timed out', 'invalid state', 'query failed'])}`);
+      if (r.next() < 0.3) lw.line(`   at ${svc[0].toUpperCase() + svc.slice(1)}.Handler.ExecuteAsync() in C:\\src\\${svc}\\Handler.cs:line ${r.int(20, 300)}`);
+    } else if (level === 'INFO' && r.next() < 0.02) {
+      lw.line(`${ts} INFO [${svc}] Retried after transient error: ${r.weighted(exTypes)} (attempt ${r.int(1, 3)})`);
+    } else {
+      lw.line(`${ts} ${level} [${svc}] Handled request ${r.guid()} in ${r.int(5, 900)} ms`);
+    }
+  }
+  lw.close();
+  const exRank = Object.entries(exCount).map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n);
+  assertMargin('triage exception', exRank, 'n');
+  const author = deploys.find((d) => d.service === worstSvc && d.version === verRank[0].k).author;
+  return {
+    validRequests: { value: valid, type: 'number' },
+    overall5xxRatePct: { value: Math.round((10000 * err) / valid) / 100, type: 'number', tolerance: 0.011 },
+    worstService: { value: worstSvc, type: 'string' },
+    worstVersion: { value: verRank[0].k, type: 'string' },
+    worstVersionAuthor: { value: author, type: 'string' },
+    avgCheckoutLatencyMs: { value: Math.round((10 * checkoutOkSum) / checkoutOk) / 10, type: 'number', tolerance: 0.15 },
+    topExceptionType: { value: exRank[0].k, type: 'string' },
+    worstHour: { value: worstHour, type: 'hour' },
+    errorLogsInWorstHour: { value: errInWorstHour, type: 'number' },
+  };
+}
+
+const generators = { 'service-triage': genTriage, 'incident-logs': genLogs, 'flaky-tests': genTests, 'build-log': genBuild, 'requests-csv': genRequests, 'orders-json': genOrders, 'git-history': genGit };
 const only = process.env.AKQL_EVAL_ONLY?.split(',');
 for (const s of scenarios) {
   if (only && !only.includes(s.id)) continue;

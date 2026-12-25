@@ -1,10 +1,13 @@
 // Scenario prompts for the agent-kql evaluation. Each scenario is run twice:
 // "baseline" (shell and scripting only) and "tool" (agent-kql plus its skill).
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const exe = path.join(repo, 'src', 'BabyKusto.Cli', 'bin', 'Release', 'net10.0', 'BabyKusto.Cli.exe');
+// Prefer the precompiled (ReadyToRun) publish output; AKQL_EXE overrides both.
+const published = path.join(repo, 'src', 'BabyKusto.Cli', 'bin', 'publish', 'BabyKusto.Cli.exe');
+const exe = process.env.AKQL_EXE ?? (fs.existsSync(published) ? published : path.join(repo, 'src', 'BabyKusto.Cli', 'bin', 'Release', 'net10.0', 'BabyKusto.Cli.exe'));
 const skill = path.join(repo, '.github', 'skills', 'agent-kql', 'SKILL.md');
 
 const variants = {
@@ -71,6 +74,17 @@ export const scenarios = [
   "topCategoryRevenue": revenue of the first category, 2 decimals,
   "itemsMissingPrice": number of items in completed orders that have no unit price,
   "topCountry": customer country code with the highest revenue from completed orders,`),
+  scenario('service-triage',
+    `The folder {dir} holds 3 days of data from an online shop (timestamps UTC): requests.csv (one row per HTTP request, with the service and its deployed version), deploys.json (every deployment) and app.log (the services' text log). Rows with an empty status are dropped connections: exclude them everywhere. A "5xx" is a status from 500 to 599. Service names are case-insensitive. A log entry's level is the word after its timestamp; stack-trace lines belong to the entry above them.`,
+    `  "validRequests": number of requests with a status,
+  "overall5xxRatePct": overall 5xx rate as a percentage, 2 decimals,
+  "worstService": the service (lowercase) with the highest 5xx rate,
+  "worstVersion": the version of that service with the highest 5xx rate,
+  "worstVersionAuthor": the author of the deployment of that version (from deploys.json),
+  "avgCheckoutLatencyMs": average latencyMs of /api/checkout requests with a 2xx status, 1 decimal,
+  "topExceptionType": the exception type (e.g. "System.FooException") that appears in the most ERROR entries of app.log,
+  "worstHour": the UTC hour with the most 5xx responses, formatted "yyyy-MM-ddTHH",
+  "errorLogsInWorstHour": number of ERROR entries in app.log during that hour,`),
   scenario('git-history',
     `The folder {dir}\\repo is a git repository. Consider only the main branch history and only non-merge commits made on or after 2026-10-01T00:00:00Z. Identify people by author name.`,
     `  "nonMergeCommits": number of such commits,
