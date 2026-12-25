@@ -98,6 +98,7 @@ internal sealed class FileCache
             stats.Metadata["readFromCache"] = true;
             stats.Warnings.AddRange(warnings);
             Touch(_path);
+            EvaluationTrace.CacheHit();
             return chunks;
         }
         catch (Exception ex) when (ex is IOException or JsonException or FormatException or InvalidCastException or ArgumentException or IndexOutOfRangeException or UnauthorizedAccessException)

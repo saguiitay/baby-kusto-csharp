@@ -10,9 +10,11 @@ using BabyKusto.Core;
 if (args is ["_worker"]) return await Worker.MainAsync();
 if (args is ["mcp"]) return await McpServer.RunAsync();
 
+using var trace = EvaluationTrace.Start();
 try
 {
     var (rest, options) = ParseOptions(args);
+    if (trace != null) trace.Command = rest.FirstOrDefault() ?? "describe";
     using var cancel = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
     var ct = cancel.Token;
@@ -82,22 +84,28 @@ try
             PrintSnapshot(destination);
             return 0;
         default:
+            if (trace != null) trace.Command = "invalid";
             throw new ArgumentException("Unknown command or arguments. Run agent-kql describe.");
     }
 }
 catch (OperationCanceledException)
 {
-    Console.Error.WriteLine(JsonSerializer.Serialize(new { error = "Operation cancelled." }));
-    return 2;
+    return Fail(JsonSerializer.Serialize(new { error = "Operation cancelled." }));
 }
 catch (Exception ex)
 {
     // Don't echo external response bodies, evaluator internals, or file contents.
-    Console.Error.WriteLine(Json.Error(ex));
+    return Fail(Json.Error(ex));
+}
+
+int Fail(string error)
+{
+    Console.Error.WriteLine(error);
+    trace?.Record(error + Environment.NewLine, 2);
     return 2;
 }
 
-static async Task<int> Run(WorkerRequest request, CliOptions options, CancellationToken ct)
+async Task<int> Run(WorkerRequest request, CliOptions options, CancellationToken ct)
 {
     request.Session = options.Session;
     request.Compact = options.Compact;
@@ -106,11 +114,17 @@ static async Task<int> Run(WorkerRequest request, CliOptions options, Cancellati
     if (options.MaxCellChars is { } maxCell) request.MaxCellChars = maxCell;
     var result = await WorkerClient.RunInProcessAsync(request, options.TimeoutSeconds, ct);
     if (result.Stdout.Length > 0) Console.Out.Write(result.Stdout);
-    if (result.Stderr.Length > 0) Console.Error.Write(result.Stderr.EndsWith('\n') ? result.Stderr : result.Stderr + "\n");
+    var stderr = result.Stderr;
+    if (stderr.Length > 0)
+    {
+        if (!stderr.EndsWith('\n')) stderr += "\n";
+        Console.Error.Write(stderr);
+    }
+    trace?.Record(result.Stdout + stderr, result.ExitCode);
     return result.ExitCode;
 }
 
-static async Task<int> DemoAsync(CliOptions options, CancellationToken ct)
+async Task<int> DemoAsync(CliOptions options, CancellationToken ct)
 {
     var assembly = Assembly.GetExecutingAssembly();
     var temp = Path.Combine(Path.GetTempPath(), $"agent-kql-demo-{Guid.NewGuid():N}.json");
@@ -121,7 +135,9 @@ static async Task<int> DemoAsync(CliOptions options, CancellationToken ct)
             await data.CopyToAsync(file, ct);
         using var reader = new StreamReader(assembly.GetManifestResourceStream("FailedBuilds.kql")!);
         var query = await reader.ReadToEndAsync(ct);
-        Console.Out.WriteLine(JsonSerializer.Serialize(new { query }, Json.Options));
+        var header = JsonSerializer.Serialize(new { query }, Json.Options);
+        Console.Out.WriteLine(header);
+        trace?.Record(header + Environment.NewLine, 0);
         return await Run(new WorkerRequest { Query = query, Bindings = [new Binding("Builds", "snapshot:" + temp)] }, options, ct);
     }
     finally
@@ -219,16 +235,17 @@ static object Describe() => new
     semantics = "Read-only. Queries run locally on data collected for the call (or captured in a session), never on live systems. Check 'warnings' before treating a result as complete."
 };
 
-static void Write(object data)
+void Write(object data)
 {
     var bytes = JsonSerializer.SerializeToUtf8Bytes(data, Json.Options);
     if (bytes.Length > Json.MaxOutputBytes) throw new InvalidOperationException("Result is too large.");
     using var stdout = Console.OpenStandardOutput();
     stdout.Write(bytes);
     stdout.WriteByte((byte)'\n');
+    if (trace != null) trace.ResponseBytes += bytes.Length + 1;
 }
 
-static void PrintSnapshot(string path)
+void PrintSnapshot(string path)
 {
     using var doc = Snapshots.ReadDocument(path);
     var x = doc.RootElement;

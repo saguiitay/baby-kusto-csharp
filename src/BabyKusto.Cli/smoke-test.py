@@ -13,6 +13,9 @@ with tempfile.TemporaryDirectory(prefix="agent-kql-test-") as tmp:
     work = Path(tmp)
     env = dict(os.environ)
     env.pop("GA4_ACCESS_TOKEN", None)
+    traces = work / "traces"
+    traces.mkdir()
+    env["AKQL_TRACE_DIR"] = str(traces)
 
     def run(*args, ok=True):
         result = subprocess.run([command, *map(str, args)], cwd=work, env=env,
@@ -50,6 +53,11 @@ with tempfile.TemporaryDirectory(prefix="agent-kql-test-") as tmp:
     assert len(result["rows"]) == 1000 and result["truncated"]
     (work / "invalid.kql").write_text("T | project unknown_column", encoding="utf-8")
     assert "unknown_column" in run("query", "invalid.kql", "T=data.json", ok=False)["diagnostics"][0]["message"]
+    calls = [json.loads(p.read_text()) for p in traces.glob("*.json")]
+    failures = [c for c in calls if c["exitCode"] != 0]
+    assert len(failures) == 1 and failures[0]["command"] == "query"
+    assert all(c["responseBytes"] > 0 and c["milliseconds"] > 0 for c in calls)
+    assert "unknown_column" not in json.dumps(calls)
 
     import_columns = [{"name": "Status", "type": "string"}, {"name": "DurationMs", "type": "long"}]
     (work / "schema.json").write_text(json.dumps(import_columns), encoding="utf-8")
