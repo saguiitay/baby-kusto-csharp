@@ -22,6 +22,7 @@ internal sealed class WorkerRequest
     public int MaxRows { get; set; } = 1000;
     public int MaxCellChars { get; set; } = 2000;
     public string? Recipe { get; set; }
+    public bool Compact { get; set; }
 }
 
 /// <summary>A failure reported to the caller as structured JSON.</summary>
@@ -158,6 +159,25 @@ internal static class Worker
         if (results.Count == 0) throw new ArgumentException("The query has no tabular statement to return.");
         if (results.Any(r => r.Truncated)) warnings.Add($"Output stopped at {limits.MaxOutputRows} rows; aggregate or filter further (or raise maxRows).");
         if (truncatedCells > 0) warnings.Add($"{truncatedCells} long cells were cut to {limits.MaxCellChars} chars.");
+
+        if (request.Compact)
+        {
+            static string[] Names(QueryResult r) => Array.ConvertAll(r.Columns, c => c.Name);
+            var compact = new Dictionary<string, object?>();
+            if (results.Count == 1)
+            {
+                compact["columns"] = Names(results[0]);
+                compact["rows"] = results[0].Rows;
+                if (results[0].Truncated) compact["truncated"] = true;
+            }
+            else
+            {
+                compact["results"] = results.Select(r => new CompactResult(Names(r), r.Rows, r.Truncated)).ToArray();
+            }
+            compact["inputs"] = inputs.ToDictionary(k => k.Key, k => new CompactInput(k.Value.RowsRead, k.Value.ReadToEnd, k.Value.LimitReached));
+            compact["warnings"] = warnings;
+            return compact;
+        }
 
         // A batch (statements separated by ';') returns one entry per statement; a single query keeps the flat shape.
         var response = results.Count == 1

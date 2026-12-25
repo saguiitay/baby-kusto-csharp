@@ -284,6 +284,22 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Compact_StillReportsRowAndCellTruncationAndInputCoverage()
+    {
+        var csv = Write("compact.csv", "s\nabcdefghijklmnopqrstuvwxyz\nsecond\n");
+        var request = new WorkerRequest { Query = "T; T | count", Bindings = [new Binding("T", csv)], Compact = true, MaxRows = 1, MaxCellChars = 20 };
+        var result = await Worker.RespondAsync(request, default);
+        result.ExitCode.Should().Be(0);
+        var json = JsonNode.Parse(result.Stdout)!;
+        json["results"]![0]!["columns"]![0]!.GetValue<string>().Should().Be("s");
+        json["results"]![0]!["truncated"]!.GetValue<bool>().Should().BeTrue();
+        json["results"]![1]!["rows"]![0]![0]!.GetValue<int>().Should().Be(2);
+        json["warnings"]!.AsArray().Should().HaveCount(2);
+        json["inputs"]!["T"]!["readToEnd"]!.GetValue<bool>().Should().BeTrue();
+        result.Stdout.Should().NotContain("compact.csv").And.NotContain("rowCount");
+    }
+
+    [Fact]
     public async Task Query_Batch_ReturnsOneResultPerStatement()
     {
         var csv = Write("batch.csv", "s,n\na,1\nb,2\n");

@@ -127,6 +127,7 @@ internal sealed class McpServer
                 {
                     ["query"] = new JsonObject { ["type"] = "string", ["description"] = "A tabular KQL query, or several separated by ';' (a batch, returned as 'results' in order; let statements are shared)." },
                     ["tables"] = tablesProperty.DeepClone(),
+                    ["compact"] = CompactOption(),
                     ["maxRows"] = new JsonObject { ["type"] = "integer", ["description"] = "Maximum rows returned (default 200, max 10000).", ["minimum"] = 1, ["maximum"] = 10000 },
                     ["timeoutSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Time limit (default 60, max 600).", ["minimum"] = 1, ["maximum"] = 600 },
                 }, ["query"]),
@@ -151,11 +152,17 @@ internal sealed class McpServer
                 new JsonObject
                 {
                     ["name"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(Recipes.All.Select(r => (JsonNode)r.Name).ToArray()) },
+                    ["compact"] = CompactOption(),
                     ["params"] = new JsonObject { ["type"] = "object", ["description"] = "Recipe parameters as strings or numbers, e.g. {\"path\": \"TestResults\", \"top\": 10}.", ["additionalProperties"] = new JsonObject { ["type"] = new JsonArray("string", "integer") } },
                     ["timeoutSeconds"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 600 },
                 }, ["name"]),
         ];
     }
+
+    private static JsonObject CompactOption() => new()
+    {
+        ["type"] = "boolean", ["description"] = "Names only for columns; omit paths, metadata and recipe text. Keeps warnings and input coverage."
+    };
 
     private static JsonObject Tool(string name, string description, JsonObject properties, string[] required) => new()
     {
@@ -206,6 +213,7 @@ internal sealed class McpServer
                     return Text(JsonSerializer.Serialize(new { error = $"Unknown tool '{name}'." }, Json.Options), true);
             }
             request.Session = _session;
+            if (name is "kql_query" or "kql_recipe") request.Compact = args["compact"]?.GetValue<bool>() ?? false;
             var result = await WorkerClient.RunAsync(request, timeout, ct);
             return result.ExitCode == 0 ? Text(result.Stdout.Trim(), false) : Text(result.Stderr.Trim(), true);
         }

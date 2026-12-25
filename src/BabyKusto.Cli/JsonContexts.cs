@@ -14,6 +14,8 @@ internal sealed record ResultColumn(string Name, string Type);
 internal sealed record QueryResult(ResultColumn[] Columns, List<object?[]> Rows, int RowCount, bool Truncated);
 
 internal sealed record InputSummary(string Source, long RowsRead, bool ReadToEnd, string? LimitReached, Dictionary<string, object?>? Metadata);
+internal sealed record CompactInput(long RowsRead, bool ReadToEnd, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LimitReached);
+internal sealed record CompactResult(string[] Columns, List<object?[]> Rows, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Truncated);
 
 /// <summary>
 /// Source-generated (reflection-free) metadata for everything a query call reads or writes. Polymorphic
@@ -21,6 +23,8 @@ internal sealed record InputSummary(string Source, long RowsRead, bool ReadToEnd
 /// </summary>
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(WorkerRequest))]
+[JsonSerializable(typeof(CompactResult[]))]
+[JsonSerializable(typeof(Dictionary<string, CompactInput>))]
 [JsonSerializable(typeof(QueryResult))]
 [JsonSerializable(typeof(ResultColumn[]))]
 [JsonSerializable(typeof(List<object?[]>))]

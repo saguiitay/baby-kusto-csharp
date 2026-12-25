@@ -63,6 +63,8 @@ E | summarize n=count() by bin(timestamp,1h) | top 1 by n desc
 
 `results` contains the totals, endpoints and peak hour in order. Check `warnings` and `inputs` once for the whole batch. For MCP, send the same text in one `kql_query` with `tables: {"R":"requests.csv"}`.
 
+For smaller responses add `--compact` to `run`, `query` or `recipe` (MCP: `compact: true` on `kql_query` or `kql_recipe`). `columns` becomes an array of names. Rows, statement order, warnings, `inputs` coverage and any truncation are preserved. Omit the flag for types, source paths, metadata, row counts and recipe text.
+
 ### HTTP recipes
 
 Both recipes use `timestamp` (UTC), numeric `status` and `endpoint`. They exclude null statuses and count 500 through 599 as failures. `top` defaults to 10.

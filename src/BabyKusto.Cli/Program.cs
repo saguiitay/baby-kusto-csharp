@@ -100,6 +100,7 @@ catch (Exception ex)
 static async Task<int> Run(WorkerRequest request, CliOptions options, CancellationToken ct)
 {
     request.Session = options.Session;
+    request.Compact = options.Compact;
     if (options.MaxRows is { } maxRows) request.MaxRows = maxRows;
     if (options.MaxCellChars is { } maxCell) request.MaxCellChars = maxCell;
     var result = await WorkerClient.RunInProcessAsync(request, options.TimeoutSeconds, ct);
@@ -156,6 +157,7 @@ static (string[] Positional, CliOptions Options) ParseOptions(string[] args)
     for (var i = 0; i < args.Length; i++)
     {
         if (!args[i].StartsWith("--", StringComparison.Ordinal) || args[i] == "--help") { rest.Add(args[i]); continue; }
+        if (args[i] == "--compact") { options = options with { Compact = true }; continue; }
         if (i + 1 >= args.Length) throw new ArgumentException($"Option {args[i]} needs a value.");
         var value = args[++i];
         int Int(int min, int max) => int.TryParse(value, out var n) && n >= min && n <= max ? n : throw new ArgumentException($"{args[i - 1]} must be between {min} and {max}.");
@@ -193,7 +195,7 @@ static object Describe() => new
         "fetch-local <processes|perf|files> <snapshot.json> [workspace-subdirectory]",
         "fetch-ga4 <property-id> <YYYY-MM-DD> <YYYY-MM-DD> <dimensions-csv-or-> <metrics-csv> <snapshot.json>",
     },
-    options = new[] { "--max-rows N (default 1000)", "--max-cell N (default 2000 chars)", $"--timeout S (default {WorkerClient.DefaultTimeoutSeconds}, max {WorkerClient.MaxTimeoutSeconds})", "--session NAME (default: $AGENT_KQL_SESSION or 'default')" },
+    options = new[] { "--compact (queries and recipes: column names, rows, input coverage and warnings)", "--max-rows N (default 1000)", "--max-cell N (default 2000 chars)", $"--timeout S (default {WorkerClient.DefaultTimeoutSeconds}, max {WorkerClient.MaxTimeoutSeconds})", "--session NAME (default: $AGENT_KQL_SESSION or 'default')" },
     recipes = Recipes.All.Select(r => r.Name).ToArray(),
     kql = new
     {
@@ -230,4 +232,4 @@ static void PrintSnapshot(string path)
     Write(new { snapshot = path, columns = x.GetProperty("columns"), rowCount = x.GetProperty("rows").GetArrayLength(), metadata = x.TryGetProperty("metadata", out var m) ? m : (JsonElement?)null });
 }
 
-internal sealed record CliOptions(int? MaxRows = null, int? MaxCellChars = null, int TimeoutSeconds = WorkerClient.DefaultTimeoutSeconds, string? Session = null);
+internal sealed record CliOptions(int? MaxRows = null, int? MaxCellChars = null, int TimeoutSeconds = WorkerClient.DefaultTimeoutSeconds, string? Session = null, bool Compact = false);
