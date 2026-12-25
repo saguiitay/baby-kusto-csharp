@@ -36,9 +36,25 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
             var patterns = (Column<string?>)arguments[0].Column;
             var sources = (Column<string?>)arguments[1].Column;
             var data = new string?[sources.RowCount];
+            string? lastPattern = null;
+            Regex? lastRegex = null;
             for (int i = 0; i < data.Length; i++)
             {
-                data[i] = Impl(patterns[i], sources[i]);
+                var pattern = patterns[i];
+                var source = sources[i] ?? string.Empty;
+                if (string.IsNullOrEmpty(pattern) || source.Length == 0)
+                {
+                    data[i] = source;
+                    continue;
+                }
+
+                if (lastRegex is null || !ReferenceEquals(pattern, lastPattern) && !string.Equals(pattern, lastPattern, System.StringComparison.Ordinal))
+                {
+                    lastRegex = GetRegex(pattern);
+                    lastPattern = pattern;
+                }
+
+                data[i] = lastRegex.Replace(source, string.Empty);
             }
 
             return new ColumnarResult(Column.Create(ScalarTypes.String, data));
@@ -52,15 +68,26 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
                 return source;
             }
 
-            var regex = Cache.GetOrAdd((pattern, _start, _end), key =>
+            return GetRegex(pattern).Replace(source, string.Empty);
+        }
+
+        private Regex GetRegex(string pattern)
+        {
+            if (Cache.Count >= 256 && !Cache.ContainsKey((pattern, _start, _end)))
+            {
+                Cache.Clear();
+            }
+
+            return Cache.GetOrAdd((pattern, _start, _end), static key =>
             {
                 var (p, s, e) = key;
                 var parts = new System.Collections.Generic.List<string>();
                 if (s) parts.Add($"^(?:{p})+");
                 if (e) parts.Add($"(?:{p})+$");
                 return new Regex(string.Join("|", parts), RegexOptions.CultureInvariant);
+
             });
-            return regex.Replace(source, string.Empty);
+
         }
     }
 }

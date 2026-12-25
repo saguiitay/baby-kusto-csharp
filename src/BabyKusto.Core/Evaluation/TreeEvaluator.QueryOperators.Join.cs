@@ -4,7 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using BabyKusto.Core.Extensions;
 using BabyKusto.Core.InternalRepresentation;
@@ -22,6 +22,11 @@ namespace BabyKusto.Core.Evaluation
             return new TabularResult(result, context.Left.VisualizationState);
         }
 
+        /// <summary>
+        /// Hash join over typed key codes. Both sides share one <see cref="KeyEncoder"/> per on-clause, so equal
+        /// keys get equal codes without boxing; rows are kept as (chunk, row) references and the output columns
+        /// are gathered once at the end.
+        /// </summary>
         private class JoinResultTable : ITableSource
         {
             private readonly TreeEvaluator _owner;
@@ -29,7 +34,8 @@ namespace BabyKusto.Core.Evaluation
             private readonly IRExpressionNode _rightExpression;
             private readonly IRJoinKind _joinKind;
             private readonly EvaluationContext _context;
-            private readonly List<IRJoinOnClause> _onClauses;
+            private readonly IRExpressionNode[] _leftOn;
+            private readonly IRExpressionNode[] _rightOn;
 
             public JoinResultTable(TreeEvaluator owner, ITableSource left, IRExpressionNode rightExpression, IRJoinKind joinKind, EvaluationContext context, List<IRJoinOnClause> onClauses, TableSymbol resultType)
             {
@@ -38,7 +44,13 @@ namespace BabyKusto.Core.Evaluation
                 _rightExpression = rightExpression;
                 _joinKind = joinKind;
                 _context = context;
-                _onClauses = onClauses;
+                _leftOn = new IRExpressionNode[onClauses.Count];
+                _rightOn = new IRExpressionNode[onClauses.Count];
+                for (int i = 0; i < onClauses.Count; i++)
+                {
+                    _leftOn[i] = onClauses[i].Left;
+                    _rightOn[i] = onClauses[i].Right;
+                }
                 Type = resultType;
             }
 
@@ -53,25 +65,51 @@ namespace BabyKusto.Core.Evaluation
                     throw new InvalidOperationException($"Expected right expression to produce tabular result, got {SchemaDisplay.GetText(rightResult?.Type)}");
                 }
 
-                var rightTabularResult = (TabularResult)rightResult;
-                var right = rightTabularResult.Value;
+                var right = ((TabularResult)rightResult).Value;
 
-                var leftBuckets = Bucketize(_left, isLeft: true);
-                var rightBuckets = Bucketize(right, isLeft: false);
+                var keys = new JoinKeyCoder(_leftOn, _rightOn);
+                var leftRows = ReadSide(_left, _leftOn, keys);
+                var rightRows = ReadSide(right, _rightOn, keys);
+                leftRows.BuildBuckets(keys.Count);
+                rightRows.BuildBuckets(keys.Count);
 
-                return _joinKind switch
+                var leftOut = new List<int>();
+                var rightOut = new List<int>();
+                switch (_joinKind)
                 {
-                    IRJoinKind.InnerUnique => InnerJoin(leftBuckets, rightBuckets, dedupeLeft: true),
-                    IRJoinKind.Inner => InnerJoin(leftBuckets, rightBuckets, dedupeLeft: false),
-                    IRJoinKind.LeftOuter => LeftOuterJoin(leftBuckets, rightBuckets),
-                    IRJoinKind.RightOuter => RightOuterJoin(leftBuckets, rightBuckets),
-                    IRJoinKind.FullOuter => FullOuterJoin(leftBuckets, rightBuckets),
-                    IRJoinKind.LeftSemi => LeftSemiJoin(leftBuckets, rightBuckets),
-                    IRJoinKind.RightSemi => RightSemiJoin(leftBuckets, rightBuckets),
-                    IRJoinKind.LeftAnti => LeftAntiJoin(leftBuckets, rightBuckets),
-                    IRJoinKind.RightAnti => RightAntiJoin(leftBuckets, rightBuckets),
-                    _ => throw new NotImplementedException($"Join kind {_joinKind} is not supported yet.")
-                };
+                    case IRJoinKind.InnerUnique:
+                        Inner(leftRows, rightRows, dedupeLeft: true, leftOut, rightOut);
+                        break;
+                    case IRJoinKind.Inner:
+                        Inner(leftRows, rightRows, dedupeLeft: false, leftOut, rightOut);
+                        break;
+                    case IRJoinKind.LeftOuter:
+                        Outer(leftRows, rightRows, leftOut, rightOut, outerIsLeft: true);
+                        break;
+                    case IRJoinKind.RightOuter:
+                        Outer(rightRows, leftRows, rightOut, leftOut, outerIsLeft: false);
+                        break;
+                    case IRJoinKind.FullOuter:
+                        Outer(leftRows, rightRows, leftOut, rightOut, outerIsLeft: true);
+                        Unmatched(rightRows, leftRows, rightOut, leftOut);
+                        break;
+                    case IRJoinKind.LeftSemi:
+                        Semi(rightRows, leftRows, leftOut);
+                        return new[] { Build(leftRows, leftOut, null, null) };
+                    case IRJoinKind.RightSemi:
+                        Semi(leftRows, rightRows, rightOut);
+                        return new[] { Build(rightRows, rightOut, null, null) };
+                    case IRJoinKind.LeftAnti:
+                        Unmatched(leftRows, rightRows, leftOut, null);
+                        return new[] { Build(leftRows, leftOut, null, null) };
+                    case IRJoinKind.RightAnti:
+                        Unmatched(rightRows, leftRows, rightOut, null);
+                        return new[] { Build(rightRows, rightOut, null, null) };
+                    default:
+                        throw new NotImplementedException($"Join kind {_joinKind} is not supported yet.");
+                }
+
+                return new[] { Build(leftRows, leftOut, rightRows, rightOut) };
             }
 
             public IAsyncEnumerable<ITableChunk> GetDataAsync(CancellationToken cancellation = default)
@@ -79,460 +117,326 @@ namespace BabyKusto.Core.Evaluation
                 throw new NotSupportedException();
             }
 
-            private BucketedRows Bucketize(ITableSource table, bool isLeft)
+            private SideRows ReadSide(ITableSource table, IRExpressionNode[] onExpressions, JoinKeyCoder keys)
             {
-                var result = new BucketedRows(table);
-
-                var numColumns = table.Type.Columns.Count;
-                var onExpressions = _onClauses.Select(c => isLeft ? c.Left : c.Right).ToArray();
-                var probe = new object?[onExpressions.Length];
+                var side = new SideRows(table);
+                var keyColumns = new Column[onExpressions.Length];
                 foreach (var chunk in table.GetData())
                 {
-                    var onValuesColumns = new List<Column>(_onClauses.Count);
+                    var chunkContext = new EvaluationContext(_context.Scope, Chunk: chunk);
+                    for (int i = 0; i < onExpressions.Length; i++)
                     {
-                        var chunkContext = new EvaluationContext(_context.Scope, Chunk: chunk);
-                        for (int i = 0; i < onExpressions.Length; i++)
-                        {
-                            var onExpression = onExpressions[i];
-                            var onExpressionResult = (ColumnarResult?)onExpression.Accept(_owner, chunkContext);
-                            Debug.Assert(onExpressionResult != null);
-                            Debug.Assert(onExpressionResult.Type.Simplify() == onExpression.ResultType.Simplify(), $"On expression[{i}] produced wrong type {SchemaDisplay.GetText(onExpressionResult.Type)}, expected {SchemaDisplay.GetText(onExpression.ResultType)}.");
-                            onValuesColumns.Add(onExpressionResult.Column);
-                        }
+                        var onResult = (ColumnarResult?)onExpressions[i].Accept(_owner, chunkContext);
+                        Debug.Assert(onResult != null);
+                        keyColumns[i] = onResult.Column;
                     }
 
-                    var numRows = chunk.RowCount;
-                    for (int i = 0; i < numRows; i++)
-                    {
-                        // The probe is reused for lookups and only copied when it starts a new bucket.
-                        for (int k = 0; k < probe.Length; k++)
-                        {
-                            probe[k] = onValuesColumns[k].GetValue(i);
-                        }
+                    side.AddChunk(chunk, keyColumns, keys);
+                }
 
-                        if (!result.Buckets.TryGetValue(probe, out var bucket))
+                return side;
+            }
+
+            private static void Inner(SideRows left, SideRows right, bool dedupeLeft, List<int> leftOut, List<int> rightOut)
+            {
+                foreach (var key in left.KeyOrder)
+                {
+                    var rightRows = right.RowsOf(key);
+                    if (rightRows.IsEmpty)
+                    {
+                        continue;
+                    }
+
+                    var leftRows = left.RowsOf(key);
+                    if (dedupeLeft)
+                    {
+                        leftRows = leftRows.Slice(0, 1);
+                    }
+
+                    foreach (var l in leftRows)
+                    {
+                        foreach (var r in rightRows)
                         {
-                            var key = (object?[])probe.Clone();
-                            bucket = (OnValues: key, Data: new ColumnBuilder[numColumns]);
-                            for (int j = 0; j < numColumns; j++)
+                            leftOut.Add(l);
+                            rightOut.Add(r);
+                        }
+                    }
+                }
+            }
+
+            /// <summary>Every <paramref name="outer"/> row, joined with its <paramref name="inner"/> matches or with nulls.</summary>
+            private static void Outer(SideRows outer, SideRows inner, List<int> outerOut, List<int> innerOut, bool outerIsLeft)
+            {
+                foreach (var key in outer.KeyOrder)
+                {
+                    var outerRows = outer.RowsOf(key);
+                    var innerRows = inner.RowsOf(key);
+                    if (innerRows.IsEmpty)
+                    {
+                        foreach (var o in outerRows)
+                        {
+                            outerOut.Add(o);
+                            innerOut.Add(-1);
+                        }
+                        continue;
+                    }
+
+                    // Matches are emitted left-major regardless of which side drives the join.
+                    if (outerIsLeft)
+                    {
+                        foreach (var o in outerRows)
+                        {
+                            foreach (var i in innerRows)
                             {
-                                bucket.Data[j] = ColumnHelpers.CreateBuilder(chunk.Columns[j].Type);
+                                outerOut.Add(o);
+                                innerOut.Add(i);
                             }
-
-                            result.Buckets.Add(key, bucket);
-                        }
-
-                        for (int j = 0; j < numColumns; j++)
-                        {
-                            chunk.Columns[j].AppendTo(bucket.Data[j], i);
                         }
                     }
+                    else
+                    {
+                        foreach (var i in innerRows)
+                        {
+                            foreach (var o in outerRows)
+                            {
+                                outerOut.Add(o);
+                                innerOut.Add(i);
+                            }
+                        }
+                    }
+                }
+            }
+
+            /// <summary>Rows of <paramref name="side"/> whose key has no match in <paramref name="other"/>.</summary>
+            private static void Unmatched(SideRows side, SideRows other, List<int> sideOut, List<int>? otherOut)
+            {
+                foreach (var key in side.KeyOrder)
+                {
+                    if (!other.RowsOf(key).IsEmpty)
+                    {
+                        continue;
+                    }
+
+                    foreach (var row in side.RowsOf(key))
+                    {
+                        sideOut.Add(row);
+                        otherOut?.Add(-1);
+                    }
+                }
+            }
+
+            /// <summary>Rows of <paramref name="kept"/> that have a match, in <paramref name="driver"/>'s key order.</summary>
+            private static void Semi(SideRows driver, SideRows kept, List<int> keptOut)
+            {
+                foreach (var key in driver.KeyOrder)
+                {
+                    foreach (var row in kept.RowsOf(key))
+                    {
+                        keptOut.Add(row);
+                    }
+                }
+            }
+
+            private TableChunk Build(SideRows first, List<int> firstRows, SideRows? second, List<int>? secondRows)
+            {
+                var firstColumns = first.Gather(CollectionsMarshal.AsSpan(firstRows));
+                if (second == null)
+                {
+                    return new TableChunk(this, firstColumns);
+                }
+
+                var secondColumns = second.Gather(CollectionsMarshal.AsSpan(secondRows));
+                var columns = new Column[firstColumns.Length + secondColumns.Length];
+                firstColumns.CopyTo(columns, 0);
+                secondColumns.CopyTo(columns, firstColumns.Length);
+                return new TableChunk(this, columns);
+            }
+        }
+
+        /// <summary>One join input: its chunks, each row's (chunk, row) location and key code, and rows grouped by key.</summary>
+        private sealed class SideRows
+        {
+            private readonly ITableSource _table;
+            private readonly List<ITableChunk> _chunks = new();
+            private readonly List<int> _partIndexes = new();
+            private readonly List<int> _rowIndexes = new();
+            private readonly List<int> _codes = new();
+            private int[] _keyStart = Array.Empty<int>();
+            private int[] _rowsByKey = Array.Empty<int>();
+
+            public SideRows(ITableSource table)
+            {
+                _table = table;
+            }
+
+            /// <summary>Distinct keys of this side in first-seen order.</summary>
+            public List<int> KeyOrder { get; } = new();
+
+            public void AddChunk(ITableChunk chunk, Column[] keyColumns, JoinKeyCoder keys)
+            {
+                int rows = chunk.RowCount;
+                if (rows == 0)
+                {
+                    return;
+                }
+
+                int part = _chunks.Count;
+                _chunks.Add(chunk);
+                int start = _codes.Count;
+                CollectionsMarshal.SetCount(_codes, start + rows);
+                keys.Encode(keyColumns, CollectionsMarshal.AsSpan(_codes).Slice(start, rows));
+
+                CollectionsMarshal.SetCount(_partIndexes, start + rows);
+                CollectionsMarshal.SetCount(_rowIndexes, start + rows);
+                CollectionsMarshal.AsSpan(_partIndexes).Slice(start, rows).Fill(part);
+                var rowIndexes = CollectionsMarshal.AsSpan(_rowIndexes).Slice(start, rows);
+                for (int i = 0; i < rows; i++)
+                {
+                    rowIndexes[i] = i;
+                }
+            }
+
+            /// <summary>Groups rows by key code (a stable counting sort), recording first-seen key order.</summary>
+            public void BuildBuckets(int keyCount)
+            {
+                var codes = CollectionsMarshal.AsSpan(_codes);
+                _keyStart = new int[keyCount + 1];
+                foreach (var code in codes)
+                {
+                    if (_keyStart[code + 1]++ == 0)
+                    {
+                        KeyOrder.Add(code);
+                    }
+                }
+
+                for (int k = 0; k < keyCount; k++)
+                {
+                    _keyStart[k + 1] += _keyStart[k];
+                }
+
+                _rowsByKey = new int[codes.Length];
+                var next = _keyStart.AsSpan(0, keyCount).ToArray();
+                for (int row = 0; row < codes.Length; row++)
+                {
+                    _rowsByKey[next[codes[row]]++] = row;
+                }
+            }
+
+            public ReadOnlySpan<int> RowsOf(int key) =>
+                key < _keyStart.Length - 1
+                    ? _rowsByKey.AsSpan(_keyStart[key], _keyStart[key + 1] - _keyStart[key])
+                    : ReadOnlySpan<int>.Empty;
+
+            /// <summary>Builds this side's output columns for <paramref name="rows"/>; -1 produces a null row.</summary>
+            public Column[] Gather(ReadOnlySpan<int> rows)
+            {
+                var allParts = CollectionsMarshal.AsSpan(_partIndexes);
+                var allRows = CollectionsMarshal.AsSpan(_rowIndexes);
+                var partIndexes = new int[rows.Length];
+                var rowIndexes = new int[rows.Length];
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    var row = rows[i];
+                    if (row < 0)
+                    {
+                        partIndexes[i] = -1;
+                    }
+                    else
+                    {
+                        partIndexes[i] = allParts[row];
+                        rowIndexes[i] = allRows[row];
+                    }
+                }
+
+                var columnTypes = _table.Type.Columns;
+                var result = new Column[columnTypes.Count];
+                var parts = new Column[_chunks.Count];
+                for (int c = 0; c < result.Length; c++)
+                {
+                    for (int p = 0; p < parts.Length; p++)
+                    {
+                        parts[p] = _chunks[p].Columns[c];
+                    }
+
+                    var template = parts.Length > 0 ? parts[0] : ColumnHelpers.CreateFromScalar(null, columnTypes[c].Type, 0);
+                    result[c] = template.GatherFrom(parts, partIndexes, rowIndexes);
                 }
 
                 return result;
             }
+        }
 
-            /// <param name="dedupeLeft">
-            /// When true, takes the first left match of each bucket instead of all.
-            /// In other words, setting <paramref name="dedupeLeft"/> to true produces the default join behavior (i.e. `innerunique`).
-            /// Setting it to false produces the `inner`-join behavior.
-            /// </param>
-            private IEnumerable<ITableChunk> InnerJoin(BucketedRows left, BucketedRows right, bool dedupeLeft)
+        /// <summary>
+        /// Maps a row's on-clause values to one dense key code. Each clause has an encoder shared by both sides
+        /// (typed when both sides have the same type), and multi-clause codes are combined pairwise.
+        /// </summary>
+        private sealed class JoinKeyCoder
+        {
+            private readonly KeyEncoder?[] _encoders;
+            private readonly Dictionary<long, int>[] _combiners;
+            private int[] _scratch = Array.Empty<int>();
+
+            public JoinKeyCoder(IRExpressionNode[] left, IRExpressionNode[] right)
             {
-                int numLeftColumns = left.Table.Type.Columns.Count;
-                int numRightColumns = right.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numLeftColumns + numRightColumns];
-                for (int i = 0; i < numLeftColumns; i++)
+                _encoders = new KeyEncoder?[left.Length];
+                for (int i = 0; i < left.Length; i++)
                 {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(left.Table.Type.Columns[i].Type);
-                }
-                for (int i = 0; i < numRightColumns; i++)
-                {
-                    resultColumns[numLeftColumns + i] = ColumnHelpers.CreateBuilder(right.Table.Type.Columns[i].Type);
-                }
-
-                foreach (var kvp in left.Buckets)
-                {
-                    int numLeftRows = dedupeLeft ? 1 : kvp.Value.Data[0].RowCount;
-                    if (right.Buckets.TryGetValue(kvp.Key, out var rightValue))
+                    if (left[i].ResultType.Simplify() != right[i].ResultType.Simplify())
                     {
-                        Debug.Assert(numLeftColumns == kvp.Value.Data.Length);
-                        Debug.Assert(numRightColumns == rightValue.Data.Length);
-                        int numRightRows = rightValue.Data[0].RowCount;
-
-                        for (int i = 0; i < numLeftRows; i++)
-                        {
-                            for (int j = 0; j < numRightRows; j++)
-                            {
-                                for (int c = 0; c < numLeftColumns; c++)
-                                {
-                                    var leftCol = kvp.Value.Data[c];
-                                    resultColumns[c].AddFrom(leftCol, i);
-                                }
-
-                                for (int c = 0; c < numRightColumns; c++)
-                                {
-                                    var rightCol = rightValue.Data[c];
-                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
-                                }
-                            }
-                        }
+                        _encoders[i] = new BoxedKeyEncoder();
                     }
                 }
 
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
+                _combiners = new Dictionary<long, int>[Math.Max(0, left.Length - 1)];
+                for (int i = 0; i < _combiners.Length; i++)
+                {
+                    _combiners[i] = new Dictionary<long, int>();
+                }
             }
 
-            private IEnumerable<ITableChunk> LeftSemiJoin(BucketedRows left, BucketedRows right)
+            public int Count => _combiners.Length > 0 ? _combiners[^1].Count : _encoders.Length > 0 ? _encoders[0]?.Count ?? 0 : 1;
+
+            public void Encode(Column[] keyColumns, Span<int> codes)
             {
-                int numLeftColumns = left.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numLeftColumns];
-                for (int i = 0; i < numLeftColumns; i++)
+                if (_encoders.Length == 0)
                 {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(left.Table.Type.Columns[i].Type);
+                    codes.Clear();
+                    return;
                 }
 
-                foreach (var kvp in right.Buckets)
+                EncodeClause(0, keyColumns[0], codes);
+                if (_encoders.Length == 1)
                 {
-                    if (left.Buckets.TryGetValue(kvp.Key, out var leftValue))
+                    return;
+                }
+
+                if (_scratch.Length < codes.Length)
+                {
+                    _scratch = new int[codes.Length];
+                }
+
+                var clauseCodes = _scratch.AsSpan(0, codes.Length);
+                for (int k = 1; k < _encoders.Length; k++)
+                {
+                    EncodeClause(k, keyColumns[k], clauseCodes);
+                    var combiner = _combiners[k - 1];
+                    for (int i = 0; i < codes.Length; i++)
                     {
-                        Debug.Assert(numLeftColumns == leftValue.Data.Length);
-                        for (int i = 0; i < numLeftColumns; i++)
+                        long pair = ((long)codes[i] << 32) | (uint)clauseCodes[i];
+                        ref var code = ref CollectionsMarshal.GetValueRefOrAddDefault(combiner, pair, out var exists);
+                        if (!exists)
                         {
-                            resultColumns[i].AddRange(leftValue.Data[i]);
+                            code = combiner.Count - 1;
                         }
+                        codes[i] = code;
                     }
                 }
-
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
             }
 
-            private IEnumerable<ITableChunk> RightSemiJoin(BucketedRows left, BucketedRows right)
+            private void EncodeClause(int clause, Column column, Span<int> codes)
             {
-                int numRightColumns = right.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numRightColumns];
-                for (int i = 0; i < numRightColumns; i++)
-                {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(right.Table.Type.Columns[i].Type);
-                }
-
-                foreach (var kvp in left.Buckets)
-                {
-                    if (right.Buckets.TryGetValue(kvp.Key, out var rightValue))
-                    {
-                        Debug.Assert(numRightColumns == rightValue.Data.Length);
-                        for (int i = 0; i < numRightColumns; i++)
-                        {
-                            resultColumns[i].AddRange(rightValue.Data[i]);
-                        }
-                    }
-                }
-
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
-            }
-
-            private IEnumerable<ITableChunk> LeftAntiJoin(BucketedRows left, BucketedRows right)
-            {
-                int numLeftColumns = left.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numLeftColumns];
-                for (int i = 0; i < numLeftColumns; i++)
-                {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(left.Table.Type.Columns[i].Type);
-                }
-
-                foreach (var kvp in left.Buckets)
-                {
-                    if (!right.Buckets.ContainsKey(kvp.Key))
-                    {
-                        Debug.Assert(numLeftColumns == kvp.Value.Data.Length);
-                        for (int i = 0; i < numLeftColumns; i++)
-                        {
-                            resultColumns[i].AddRange(kvp.Value.Data[i]);
-                        }
-                    }
-                }
-
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
-            }
-
-            private IEnumerable<ITableChunk> RightAntiJoin(BucketedRows left, BucketedRows right)
-            {
-                int numRightColumns = right.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numRightColumns];
-                for (int i = 0; i < numRightColumns; i++)
-                {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(right.Table.Type.Columns[i].Type);
-                }
-
-                foreach (var kvp in right.Buckets)
-                {
-                    if (!left.Buckets.ContainsKey(kvp.Key))
-                    {
-                        Debug.Assert(numRightColumns == kvp.Value.Data.Length);
-                        for (int i = 0; i < numRightColumns; i++)
-                        {
-                            resultColumns[i].AddRange(kvp.Value.Data[i]);
-                        }
-                    }
-                }
-
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
-            }
-
-            private IEnumerable<ITableChunk> LeftOuterJoin(BucketedRows left, BucketedRows right)
-            {
-                int numLeftColumns = left.Table.Type.Columns.Count;
-                int numRightColumns = right.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numLeftColumns + numRightColumns];
-                for (int i = 0; i < numLeftColumns; i++)
-                {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(left.Table.Type.Columns[i].Type);
-                }
-                for (int i = 0; i < numRightColumns; i++)
-                {
-                    resultColumns[numLeftColumns + i] = ColumnHelpers.CreateBuilder(right.Table.Type.Columns[i].Type);
-                }
-
-                foreach (var kvp in left.Buckets)
-                {
-                    Debug.Assert(numLeftColumns == kvp.Value.Data.Length);
-                    int numLeftRows = kvp.Value.Data[0].RowCount;
-
-                    if (right.Buckets.TryGetValue(kvp.Key, out var rightValue))
-                    {
-                        Debug.Assert(numRightColumns == rightValue.Data.Length);
-                        int numRightRows = rightValue.Data[0].RowCount;
-
-                        for (int i = 0; i < numLeftRows; i++)
-                        {
-                            for (int j = 0; j < numRightRows; j++)
-                            {
-                                for (int c = 0; c < numLeftColumns; c++)
-                                {
-                                    var leftCol = kvp.Value.Data[c];
-                                    resultColumns[c].AddFrom(leftCol, i);
-                                }
-
-                                for (int c = 0; c < numRightColumns; c++)
-                                {
-                                    var rightCol = rightValue.Data[c];
-                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-
-                        for (int i = 0; i < numLeftRows; i++)
-                        {
-                            for (int c = 0; c < numLeftColumns; c++)
-                            {
-                                var leftCol = kvp.Value.Data[c];
-                                resultColumns[c].AddFrom(leftCol, i);
-                            }
-
-                            for (int c = 0; c < numRightColumns; c++)
-                            {
-                                resultColumns[numLeftColumns + c].Add(null);
-                            }
-                        }
-                    }
-                }
-
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
-            }
-
-            private IEnumerable<ITableChunk> RightOuterJoin(BucketedRows left, BucketedRows right)
-            {
-                int numLeftColumns = left.Table.Type.Columns.Count;
-                int numRightColumns = right.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numLeftColumns + numRightColumns];
-                for (int i = 0; i < numLeftColumns; i++)
-                {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(left.Table.Type.Columns[i].Type);
-                }
-                for (int i = 0; i < numRightColumns; i++)
-                {
-                    resultColumns[numLeftColumns + i] = ColumnHelpers.CreateBuilder(right.Table.Type.Columns[i].Type);
-                }
-
-                foreach (var kvp in right.Buckets)
-                {
-                    Debug.Assert(numRightColumns == kvp.Value.Data.Length);
-                    int numRightRows = kvp.Value.Data[0].RowCount;
-
-                    if (left.Buckets.TryGetValue(kvp.Key, out var leftValue))
-                    {
-                        Debug.Assert(numLeftColumns == leftValue.Data.Length);
-                        int numLeftRows = leftValue.Data[0].RowCount;
-
-                        for (int i = 0; i < numLeftRows; i++)
-                        {
-                            for (int j = 0; j < numRightRows; j++)
-                            {
-                                for (int c = 0; c < numLeftColumns; c++)
-                                {
-                                    var leftCol = leftValue.Data[c];
-                                    resultColumns[c].AddFrom(leftCol, i);
-                                }
-
-                                for (int c = 0; c < numRightColumns; c++)
-                                {
-                                    var rightCol = kvp.Value.Data[c];
-                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int i = 0; i < numRightRows; i++)
-                        {
-                            for (int c = 0; c < numLeftColumns; c++)
-                            {
-                                resultColumns[c].Add(null);
-                            }
-
-                            for (int c = 0; c < numRightColumns; c++)
-                            {
-                                var rightCol = kvp.Value.Data[c];
-                                resultColumns[numLeftColumns + c].AddFrom(rightCol, i);
-                            }
-                        }
-                    }
-                }
-
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
-            }
-
-            private IEnumerable<ITableChunk> FullOuterJoin(BucketedRows left, BucketedRows right)
-            {
-                int numLeftColumns = left.Table.Type.Columns.Count;
-                int numRightColumns = right.Table.Type.Columns.Count;
-                var resultColumns = new ColumnBuilder[numLeftColumns + numRightColumns];
-                for (int i = 0; i < numLeftColumns; i++)
-                {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(left.Table.Type.Columns[i].Type);
-                }
-                for (int i = 0; i < numRightColumns; i++)
-                {
-                    resultColumns[numLeftColumns + i] = ColumnHelpers.CreateBuilder(right.Table.Type.Columns[i].Type);
-                }
-
-                foreach (var kvp in left.Buckets)
-                {
-                    Debug.Assert(numLeftColumns == kvp.Value.Data.Length);
-                    int numLeftRows = kvp.Value.Data[0].RowCount;
-
-                    if (right.Buckets.TryGetValue(kvp.Key, out var rightValue))
-                    {
-                        Debug.Assert(numRightColumns == rightValue.Data.Length);
-                        int numRightRows = rightValue.Data[0].RowCount;
-
-                        for (int i = 0; i < numLeftRows; i++)
-                        {
-                            for (int j = 0; j < numRightRows; j++)
-                            {
-                                for (int c = 0; c < numLeftColumns; c++)
-                                {
-                                    var leftCol = kvp.Value.Data[c];
-                                    resultColumns[c].AddFrom(leftCol, i);
-                                }
-
-                                for (int c = 0; c < numRightColumns; c++)
-                                {
-                                    var rightCol = rightValue.Data[c];
-                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-
-                        for (int i = 0; i < numLeftRows; i++)
-                        {
-                            for (int c = 0; c < numLeftColumns; c++)
-                            {
-                                var leftCol = kvp.Value.Data[c];
-                                resultColumns[c].AddFrom(leftCol, i);
-                            }
-
-                            for (int c = 0; c < numRightColumns; c++)
-                            {
-                                resultColumns[numLeftColumns + c].Add(null);
-                            }
-                        }
-                    }
-                }
-
-                foreach (var kvp in right.Buckets)
-                {
-                    int numRightRows = kvp.Value.Data[0].RowCount;
-
-                    if (!left.Buckets.TryGetValue(kvp.Key, out var leftValue))
-                    {
-                        for (int i = 0; i < numRightRows; i++)
-                        {
-                            for (int c = 0; c < numLeftColumns; c++)
-                            {
-                                resultColumns[c].Add(null);
-                            }
-
-                            for (int c = 0; c < numRightColumns; c++)
-                            {
-                                var rightCol = kvp.Value.Data[c];
-                                resultColumns[numLeftColumns + c].AddFrom(rightCol, i);
-                            }
-                        }
-                    }
-                }
-
-                var columns = resultColumns
-                    .Select(c => c.ToColumn())
-                    .ToArray();
-                var chunk = new TableChunk(this, columns);
-                return new[] { chunk };
-            }
-
-            private class BucketedRows
-            {
-                public BucketedRows(ITableSource table)
-                {
-                    Table = table;
-                }
-
-                public ITableSource Table { get; }
-                public Dictionary<object?[], (object?[] OnValues, ColumnBuilder[] Data)> Buckets { get; } = new(JoinKeyComparer.Instance);
+                var encoder = _encoders[clause] ??= column.CreateKeyEncoder();
+                encoder.Encode(column, codes);
             }
         }
     }

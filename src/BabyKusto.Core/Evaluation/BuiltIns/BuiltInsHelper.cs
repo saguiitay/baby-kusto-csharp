@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -99,6 +99,7 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     throw new InvalidOperationException();
                 }
 
+                var expanded = new ExpandedScalarCache(argumentExpressions.Length);
                 return (EvaluationResult[] arguments) =>
                 {
                     Debug.Assert(arguments.Length == argNeedsExpansion.Length);
@@ -107,15 +108,9 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     var columnarArgs = new ColumnarResult[arguments.Length];
                     for (int i = 0; i < arguments.Length; i++)
                     {
-                        if (!argNeedsExpansion[i])
-                        {
-                            columnarArgs[i] = (ColumnarResult)arguments[i];
-                        }
-                        else
-                        {
-                            var scalarValue = (ScalarResult)arguments[i];
-                            columnarArgs[i] = new ColumnarResult(ColumnHelpers.CreateFromScalar(scalarValue.Value, scalarValue.Type, numRows));
-                        }
+                        columnarArgs[i] = argNeedsExpansion[i]
+                            ? expanded.Get(i, (ScalarResult)arguments[i], numRows)
+                            : (ColumnarResult)arguments[i];
                     }
 
                     var result = impl.InvokeColumnar(columnarArgs);
@@ -186,6 +181,37 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                 previousResult = result;
                 return result;
             };
+        }
+    }
+
+    /// <summary>
+    /// Remembers the column a scalar argument was last expanded into, per argument position, so a constant
+    /// argument (e.g. the "foo" in <c>where x == "foo"</c>) is expanded once rather than once per chunk.
+    /// Function implementations never modify their inputs, so the column can be shared.
+    /// </summary>
+    internal sealed class ExpandedScalarCache
+    {
+        private readonly object?[] _values;
+        private readonly ColumnarResult?[] _columns;
+
+        public ExpandedScalarCache(int count)
+        {
+            _values = new object?[count];
+            _columns = new ColumnarResult?[count];
+        }
+
+        public ColumnarResult Get(int index, ScalarResult scalar, int numRows)
+        {
+            var cached = _columns[index];
+            if (cached is null || cached.Column.RowCount != numRows || !Equals(_values[index], scalar.Value) ||
+                cached.Type.Simplify() != scalar.Type.Simplify())
+            {
+                cached = new ColumnarResult(ColumnHelpers.CreateFromScalar(scalar.Value, scalar.Type, numRows));
+                _columns[index] = cached;
+                _values[index] = scalar.Value;
+            }
+
+            return cached;
         }
     }
 }

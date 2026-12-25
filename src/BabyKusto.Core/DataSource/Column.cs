@@ -40,7 +40,7 @@ namespace BabyKusto.Core
 
         /// <summary>
         /// Builds a column from rows of <paramref name="parts"/> (columns of this column's type): row i is
-        /// <c>parts[partIndexes[i]]</c> at <c>rowIndexes[i]</c>.
+        /// <c>parts[partIndexes[i]]</c> at <c>rowIndexes[i]</c>, or null when <c>partIndexes[i]</c> is negative.
         /// </summary>
         internal abstract Column GatherFrom(IReadOnlyList<Column> parts, ReadOnlySpan<int> partIndexes, ReadOnlySpan<int> rowIndexes);
 
@@ -195,7 +195,8 @@ namespace BabyKusto.Core
             var result = new T?[rowIndexes.Length];
             for (int i = 0; i < result.Length; i++)
             {
-                result[i] = sources[partIndexes[i]][rowIndexes[i]];
+                var part = partIndexes[i];
+                result[i] = part < 0 ? default : sources[part][rowIndexes[i]];
             }
             return new Column<T>(Type, result);
         }

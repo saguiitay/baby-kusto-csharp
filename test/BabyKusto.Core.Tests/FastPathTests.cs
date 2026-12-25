@@ -1,0 +1,229 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+using System.Diagnostics;
+using System.Linq;
+using BabyKusto.Core;
+using BabyKusto.Core.Evaluation;
+using BabyKusto.Core.Extensions;
+using FluentAssertions;
+using Xunit;
+
+namespace KustoExecutionEngine.Core.Tests
+{
+    /// <summary>Covers the typed fast paths, so they keep the semantics of the general paths they bypass.</summary>
+    public class FastPathTests
+    {
+        [Fact]
+        public void Join_MultiKey_KeepsLeftMajorOrderAcrossChunks()
+        {
+            // The union makes each side arrive in more than one chunk.
+            Test(@"
+let L = union (datatable(a: string, b: long, l: string) [ 'x', 1, 'l1', 'y', 2, 'l2' ]),
+              (datatable(a: string, b: long, l: string) [ 'x', 1, 'l3', 'x', 2, 'l4' ]);
+let R = union (datatable(a: string, b: long, r: string) [ 'x', 1, 'r1' ]),
+              (datatable(a: string, b: long, r: string) [ 'x', 1, 'r2', 'y', 2, 'r3', 'z', 9, 'r4' ]);
+L | join kind=inner R on a, b | project l, r
+", @"
+l:string; r:string
+------------------
+l1; r1
+l1; r2
+l3; r1
+l3; r2
+l2; r3
+");
+        }
+
+        [Fact]
+        public void Join_OuterKinds_FillUnmatchedSideWithNulls()
+        {
+            const string tables = @"
+let L = datatable(k: long, l: string) [ 1, 'a', 2, 'b', 2, 'c', long(null), 'n' ];
+let R = datatable(k: long, r: string) [ 2, 'x', 3, 'y', long(null), 'm' ];
+";
+            Test(tables + "L | join kind=leftouter R on k | project l, k1, r", @"
+l:string; k1:long; r:string
+------------------
+a; (null); 
+b; 2; x
+c; 2; x
+n; (null); m
+");
+            Test(tables + "L | join kind=rightouter R on k | project l, k1, r", @"
+l:string; k1:long; r:string
+------------------
+b; 2; x
+c; 2; x
+; 3; y
+n; (null); m
+");
+            Test(tables + "L | join kind=fullouter R on k | project l, r", @"
+l:string; r:string
+------------------
+a; 
+b; x
+c; x
+n; m
+; y
+");
+            Test(tables + "L | join kind=leftanti R on k | project l", @"
+l:string
+------------------
+a
+");
+            Test(tables + "L | join kind=rightsemi R on k | project r", @"
+r:string
+------------------
+x
+m
+");
+        }
+
+        [Fact]
+        public void Join_EmptySide_ProducesTypedEmptyOrNullColumns()
+        {
+            Test(@"
+let L = datatable(k: string, v: long) [ 'a', 1 ];
+let R = datatable(k: string, w: long) [ 'b', 2 ] | where k == 'none';
+L | join kind=leftouter R on k
+", @"
+k:string; v:long; k1:string; w:long
+------------------
+a; 1; ; (null)
+");
+        }
+
+        [Fact]
+        public void Join_EmptyStringAndNullStringKeysMatch()
+        {
+            Test(@"
+let L = datatable(k: string, v: long) [ '', 1 ];
+let R = datatable(k: string, w: long) [ 'x', 2 ] | extend k = tostring(dynamic(null));
+L | join kind=inner R on k | project v, w
+", @"
+v:long; w:long
+------------------
+1; 2
+");
+        }
+
+        [Fact]
+        public void In_StaticList_TypedColumns()
+        {
+            Test(@"
+datatable(s: string, i: int, d: real) [ 'a', 1, 1.5, 'B', 2, 2.0, '', int(null), real(null) ]
+| project s,
+    sIn = s in ('a', 'b'),
+    sInCi = s in~ ('a', 'b'),
+    sNotIn = s !in ('a', ''),
+    iIn = i in (2, 3),
+    iNotIn = i !in (2),
+    dIn = d in (2, 1.5),
+    hasAny = s has_any ('b', 'zz'),
+    hasAll = s has_all ('a')
+", @"
+s:string; sIn:bool; sInCi:bool; sNotIn:bool; iIn:bool; iNotIn:bool; dIn:bool; hasAny:bool; hasAll:bool
+------------------
+a; True; True; False; False; True; True; False; True
+B; False; True; True; True; False; True; True; False
+; False; False; False; False; True; False; False; False
+");
+        }
+
+        [Fact]
+        public void Between_ConstantBounds_TypedColumns()
+        {
+            Test(@"
+datatable(t: datetime, s: timespan, n: long, r: real)
+[
+    datetime(2026-01-01), 1h, 5, 0.5,
+    datetime(2026-01-03), 3h, 11, 10.0,
+    datetime(null), timespan(null), long(null), real(null),
+]
+| project
+    tIn = t between (datetime(2026-01-01) .. 1d),
+    tOut = t !between (datetime(2026-01-02) .. datetime(2026-01-05)),
+    sIn = s between (1h .. 2h),
+    nIn = n between (1 .. 10),
+    rIn = r between (0.5 .. 10),
+    nullBound = n between (1 .. long(null))
+", @"
+tIn:bool; tOut:bool; sIn:bool; nIn:bool; rIn:bool; nullBound:bool
+------------------
+True; True; True; True; True; (null)
+False; False; False; False; True; (null)
+(null); (null); (null); (null); (null); (null)
+");
+        }
+
+        [Fact]
+        public void StringOperators_CaseSensitiveFormsAreOrdinal()
+        {
+            // "\u00C5" and "A\u030A" are canonically equivalent: a culture-aware comparison treats them as equal.
+            Test("datatable(s: string) [ '\u00C5bc' ] | project a = s startswith_cs 'A\u030A', b = s endswith_cs 'bc', c = s !startswith_cs 'A\u030A', d = s contains 'åB', e = s !endswith 'BC'", @"
+a:bool; b:bool; c:bool; d:bool; e:bool
+------------------
+False; True; True; True; False
+");
+        }
+
+        [Fact]
+        public void Regex_CompiledAndInterpretedConstantPatterns()
+        {
+            var rows = string.Join(", ", Enumerable.Range(1, 2000).Select(i => $"'a{i}'"));
+            Test($@"
+datatable(s: string) [ {rows} ]
+| where s matches regex @'^a1\d{{3}}$'
+| summarize n = count(), x = countif(extract(@'a(\d)', 1, s) == '1')
+", @"
+n:long; x:long
+------------------
+1000; 1000
+");
+
+            Test(@"
+datatable(s: string) [ 'abc', 'q', 'q', 'xyz' ]
+| project e = extract('[by]', 0, s)
+", @"
+e:string
+------------------
+b
+
+
+y
+");
+        }
+
+        [Fact]
+        public void ScalarArguments_ReusedAcrossChunksOfDifferentSizes()
+        {
+            Test(@"
+union (datatable(s: string) [ 'a', 'b', 'c' ]), (datatable(s: string) [ 'd' ]), (datatable(s: string) [ 'e', 'f' ])
+| project t = strcat(s, '-', 'x'), u = s == 'd'
+", @"
+t:string; u:bool
+------------------
+a-x; False
+b-x; False
+c-x; False
+d-x; True
+e-x; False
+f-x; False
+");
+        }
+
+        private static void Test(string query, string expectedOutput)
+        {
+            var engine = new BabyKustoEngine();
+            var result = (TabularResult?)engine.Evaluate(query);
+            Debug.Assert(result != null);
+            var stringified = result.Value.DumpToString();
+
+            var canonicalOutput = stringified.Trim().Replace("\r\n", "\n");
+            var canonicalExpectedOutput = expectedOutput.Trim().Replace("\r\n", "\n");
+
+            canonicalOutput.Should().Be(canonicalExpectedOutput);
+        }
+    }
+}

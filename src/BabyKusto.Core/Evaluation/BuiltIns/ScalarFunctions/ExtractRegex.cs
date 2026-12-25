@@ -1,8 +1,9 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using BabyKusto.Core.Util;
 using Kusto.Language.Symbols;
 
 namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
@@ -34,24 +35,18 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
             var captureGroups = (Column<long?>)(arguments[1].Column);
             var values = (Column<string?>)(arguments[2].Column);
 
-            var cacheEntry = (Pattern: (string?)null, Regex: (Regex?)null);
+            var regexes = RegexCache.ForColumn(patterns);
             var data = new string?[values.RowCount];
             for (int i = 0; i < values.RowCount; i++)
             {
-                var pattern = patterns[i];
-                if (i == 0 || !string.Equals(pattern, cacheEntry.Pattern))
-                {
-                    cacheEntry = (Pattern: pattern, Regex: GetRegex(pattern));
-                }
-
-                data[i] = GetResult(cacheEntry.Regex!, captureGroups[i], values[i]);
+                data[i] = GetResult(regexes[i], captureGroups[i], values[i]);
             }
             return new ColumnarResult(Column.Create(ScalarTypes.String, data));
         }
 
         private static Regex GetRegex(string? pattern)
         {
-            return new Regex(pattern ?? string.Empty);
+            return RegexCache.Get(pattern);
         }
 
         private static string GetResult(Regex regex, long? captureGroup, string? input)

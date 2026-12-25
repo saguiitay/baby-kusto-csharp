@@ -193,57 +193,52 @@ namespace BabyKusto.Core.Util
     }
 
     /// <summary>
-    /// Structural equality for join keys: values compare by type equality, empty strings equal null, and
-    /// dynamic values compare by JSON text.
+    /// Key encoder for join clauses whose sides have different types: values compare as boxed objects, empty
+    /// strings equal null, and dynamic values compare by JSON text.
     /// </summary>
-    internal sealed class JoinKeyComparer : IEqualityComparer<object?[]>
+    internal sealed class BoxedKeyEncoder : KeyEncoder
     {
-        public static readonly JoinKeyComparer Instance = new();
+        private readonly Dictionary<object, int> _codes = new();
+        private readonly List<object?> _values = new();
+        private int _nullCode = -1;
 
-        public bool Equals(object?[]? x, object?[]? y)
+        public override int Count => _values.Count;
+
+        public override void Encode(Column column, Span<int> codes)
         {
-            if (ReferenceEquals(x, y))
+            for (int i = 0; i < codes.Length; i++)
             {
-                return true;
-            }
-            if (x is null || y is null || x.Length != y.Length)
-            {
-                return false;
-            }
-            for (int i = 0; i < x.Length; i++)
-            {
-                var a = Normalize(x[i]);
-                var b = Normalize(y[i]);
-                if (a is JsonNode na && b is JsonNode nb)
+                var value = column.GetValue(i);
+                object? key = value switch
                 {
-                    if (!string.Equals(na.ToJsonString(), nb.ToJsonString(), StringComparison.Ordinal))
+                    string { Length: 0 } => null,
+                    JsonNode node => new JsonText(node.ToJsonString()),
+                    _ => value,
+                };
+
+                if (key is null)
+                {
+                    if (_nullCode < 0)
                     {
-                        return false;
+                        _nullCode = _values.Count;
+                        _values.Add(null);
                     }
+                    codes[i] = _nullCode;
+                    continue;
                 }
-                else if (!Equals(a, b))
+
+                ref var code = ref CollectionsMarshal.GetValueRefOrAddDefault(_codes, key, out var exists);
+                if (!exists)
                 {
-                    return false;
+                    code = _values.Count;
+                    _values.Add(value);
                 }
+                codes[i] = code;
             }
-            return true;
         }
 
-        public int GetHashCode(object?[] values)
-        {
-            var hash = new HashCode();
-            foreach (var value in values)
-            {
-                hash.Add(Normalize(value) switch
-                {
-                    null => 0,
-                    JsonNode node => StringComparer.Ordinal.GetHashCode(node.ToJsonString()),
-                    var other => other.GetHashCode(),
-                });
-            }
-            return hash.ToHashCode();
-        }
+        public override object? GetValue(int code) => _values[code];
 
-        private static object? Normalize(object? value) => value is string { Length: 0 } ? null : value;
+        private sealed record JsonText(string Text);
     }
 }

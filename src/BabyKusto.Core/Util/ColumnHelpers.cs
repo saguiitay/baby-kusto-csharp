@@ -199,10 +199,7 @@ namespace BabyKusto.Core.Util
         private static Column<T> CreateFromScalar<T>(T value, TypeSymbol typeSymbol, int rowCount)
         {
             var columnData = new T[rowCount];
-            for (int i = 0; i < rowCount; i++)
-            {
-                columnData[i] = value;
-            }
+            Array.Fill(columnData, value);
 
             return new Column<T>(typeSymbol, columnData);
         }
