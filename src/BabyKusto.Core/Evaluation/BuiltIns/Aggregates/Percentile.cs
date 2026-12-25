@@ -14,6 +14,7 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         {
             Debug.Assert(arguments.Length == 2);
             var valuesCol = (Column<int?>)arguments[0].Column;
+            if (valuesCol.RowCount == 0) return new ScalarResult(ScalarTypes.Long, null);
             var percentilesCol = (Column<double?>)arguments[1].Column;
 
             var percentile = percentilesCol[0];
@@ -42,6 +43,7 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         {
             Debug.Assert(arguments.Length == 2);
             var valuesCol = (Column<long?>)arguments[0].Column;
+            if (valuesCol.RowCount == 0) return new ScalarResult(ScalarTypes.Long, null);
             var percentilesCol = (Column<double?>)arguments[1].Column;
 
             var percentile = percentilesCol[0];
@@ -70,6 +72,7 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         {
             Debug.Assert(arguments.Length == 2);
             var valuesCol = (Column<double?>)arguments[0].Column;
+            if (valuesCol.RowCount == 0) return new ScalarResult(ScalarTypes.Real, null);
             var percentilesCol = (Column<double?>)arguments[1].Column;
 
             var percentile = percentilesCol[0];

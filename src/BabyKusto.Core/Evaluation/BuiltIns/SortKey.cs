@@ -43,6 +43,16 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
 
         public IRExpressionNode Expression { get; }
 
+        public int BestRow(Column column)
+        {
+            int best = 0;
+            for (int i = 1; i < column.RowCount; i++)
+            {
+                if (_compare(column, i, column, best) < 0) best = i;
+            }
+            return column.RowCount == 0 ? -1 : best;
+        }
+
         public static int Compare(SortKey[] keys, Column[] left, int a, Column[] right, int b)
         {
             for (int i = 0; i < keys.Length; i++)

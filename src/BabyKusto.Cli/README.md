@@ -67,6 +67,13 @@ E | summarize n=count() by bin(timestamp,1h) | top 1 by n desc
 
 For smaller responses add `--compact` to `run`, `query` or `recipe` (MCP: `compact: true` on `kql_query` or `kql_recipe`). `columns` becomes an array of names. Rows, statement order, warnings, `inputs` coverage and any truncation are preserved. Omit the flag for types, source paths, metadata, row counts and recipe text.
 
+Use `case` for ordered conditions (first true wins, last argument is the fallback). `count_distinct` is exact. `arg_max` and `arg_min` return the extremum and the requested values from that same row; `*` includes the remaining columns. Null keys sort last. Ties, including all-null keys, select the first row encountered.
+
+```kusto
+R | extend category=case(status >= 500, "server", status >= 400, "client", "other")
+  | summarize arg_max(timestamp, endpoint), users=count_distinct(userId) by category
+```
+
 ### HTTP recipes
 
 Both recipes use `timestamp` (UTC), numeric `status` and `endpoint`. They exclude null statuses and count 500 through 599 as failures. `top` defaults to 10.

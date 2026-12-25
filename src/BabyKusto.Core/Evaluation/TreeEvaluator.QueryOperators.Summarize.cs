@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using BabyKusto.Core.Evaluation.BuiltIns.Impl;
 using BabyKusto.Core.Extensions;
 using BabyKusto.Core.InternalRepresentation;
 using BabyKusto.Core.Util;
@@ -107,7 +108,7 @@ namespace BabyKusto.Core.Evaluation
 
             protected override ITableChunk? ProcessLastChunk(SummarizeState state)
             {
-                var resultsData = new ColumnBuilder[_byExpressions.Count + _aggregationExpressions.Count];
+                var resultsData = new ColumnBuilder[Type.Columns.Count];
                 for (int i = 0; i < resultsData.Length; i++)
                 {
                     resultsData[i] = ColumnHelpers.CreateBuilder(Type.Columns[i].Type);
@@ -124,18 +125,33 @@ namespace BabyKusto.Core.Evaluation
 
                     for (int j = 0; j < bucketColumns.Length; j++)
                     {
-                        bucketColumns[j] = state.Buffers[j]?.ToColumn(group) ?? new PlaceholderColumn(inputColumns[j].Type, state.GroupSizes[group]);
+                        bucketColumns[j] = state.Buffers[j]?.ToColumn(group) ?? (_referencedColumns[j]
+                            ? ColumnHelpers.CreateBuilder(inputColumns[j].Type).ToColumn()
+                            : new PlaceholderColumn(inputColumns[j].Type, state.GroupSizes[group]));
                     }
 
                     var bucketChunk = new TableChunk(Source, (Column[])bucketColumns.Clone());
                     var chunkContext = _context with { Chunk = bucketChunk };
+                    int output = _byExpressions.Count;
                     for (int i = 0; i < _aggregationExpressions.Count; i++)
                     {
                         var aggregationExpression = _aggregationExpressions[i];
                         var aggregationResult = (ScalarResult?)aggregationExpression.Accept(_owner, chunkContext);
                         Debug.Assert(aggregationResult != null);
                         Debug.Assert(aggregationResult.Type.Simplify() == aggregationExpression.ResultType.Simplify(), $"Aggregation expression produced wrong type {SchemaDisplay.GetText(aggregationResult.Type)}, expected {SchemaDisplay.GetText(aggregationExpression.ResultType)}.");
-                        resultsData[_byExpressions.Count + i].Add(aggregationResult.Value);
+                        if (aggregationResult.Value is ArgExtremum.SelectedRow selected)
+                        {
+                            foreach (var value in selected.Values)
+                            {
+                                var builder = resultsData[output++];
+                                if (selected.Index < 0) builder.Add(null);
+                                else value.Column.AppendTo(builder, selected.Index);
+                            }
+                        }
+                        else
+                        {
+                            resultsData[output++].Add(aggregationResult.Value);
+                        }
                     }
                 }
 
@@ -196,6 +212,8 @@ namespace BabyKusto.Core.Evaluation
             public SummarizeState(int keyCount, int columnCount)
             {
                 _keyCount = keyCount;
+                // Without a by-clause, summarize has one group even when every row was filtered out.
+                if (keyCount == 0) GroupSizes.Add(0);
                 _scratch = new int[keyCount];
                 Encoders = new KeyEncoder?[keyCount];
                 Buffers = new GroupBuffer?[columnCount];

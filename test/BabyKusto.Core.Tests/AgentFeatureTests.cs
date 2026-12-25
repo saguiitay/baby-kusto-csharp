@@ -14,6 +14,55 @@ namespace KustoExecutionEngine.Core.Tests
     public class AgentFeatureTests
     {
         [Fact]
+        public void ArgExtrema_EmptyUngroupedInputReturnsNullsAndZeroDistinct()
+        {
+            Test(@"
+datatable(n:long, v:long) [1,2] | where n < 0
+| summarize arg_min(n,*), users=count_distinct(v), p=percentile(v,90)
+", @"
+n:long; v:long; users:long; p:long
+------------------
+(null); (null); 0; (null)
+");
+        }
+
+        [Fact]
+        public void ArgExtrema_PreserveWinningRowsAcrossGroupsTiesAndNulls()
+        {
+            Test(@"
+datatable(g:string,n:long,s:string) [
+ 'a',long(null),'skip', 'b',long(null),'only', 'a',2,'two', 'a',1,'one', 'a',2,'tie']
+| summarize arg_max(n,s), arg_min(n,s), total=count() by g
+", @"
+g:string; n:long; s:string; n1:long; s1:string; total:long
+------------------
+a; 2; two; 1; one; 4
+b; (null); only; (null); only; 1
+");
+        }
+
+        [Fact]
+        public void ArgExtrema_WildcardAndCalculatedValuesFollowAnalyzerSchema()
+        {
+            Test(@"
+datatable(g:string,n:long,s:string) ['a',1,'z', 'a',3,'b']
+| summarize arg_max(n,*) by g
+", @"
+g:string; n:long; s:string
+------------------
+a; 3; b
+");
+            Test(@"
+datatable(g:string,n:long,s:string) ['a',1,'z', 'a',3,'b']
+| summarize arg_min(s, n+10)
+", @"
+s:string; min_s_arg1:long
+------------------
+b; 13
+");
+        }
+
+        [Fact]
         public void Case_FirstTrueWinsAndNullFallsThrough()
         {
             Test(@"

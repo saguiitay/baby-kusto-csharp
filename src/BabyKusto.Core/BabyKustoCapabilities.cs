@@ -27,7 +27,7 @@ namespace BabyKusto.Core
 
         public static IReadOnlyList<string> ScalarFunctions => BuiltInScalarFunctions.Names.Append("pack_all").Append("case").Distinct().OrderBy(n => n).ToArray();
 
-        public static IReadOnlyList<string> AggregateFunctions => BuiltInAggregates.Names.Distinct().OrderBy(n => n).ToArray();
+        public static IReadOnlyList<string> AggregateFunctions => BuiltInAggregates.Names.Append("arg_max").Append("arg_min").Distinct().OrderBy(n => n).ToArray();
 
         public static IReadOnlyList<string> WindowFunctions => BuiltInWindowFunctions.Names.Distinct().OrderBy(n => n).ToArray();
 

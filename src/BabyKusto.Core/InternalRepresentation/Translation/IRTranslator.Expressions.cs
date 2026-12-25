@@ -241,6 +241,12 @@ namespace BabyKusto.Core.InternalRepresentation
             }
 
             var arguments = new Expression[node.ArgumentList.Expressions.Count];
+            if (signature.Symbol == Kusto.Language.Aggregates.ArgMax || signature.Symbol == Kusto.Language.Aggregates.ArgMin)
+            {
+                for (int i = 0; i < arguments.Length; i++) arguments[i] = node.ArgumentList.Expressions[i].Element;
+                return TranslateArgExtremum(node, signature, arguments);
+            }
+
             var irArguments = new IRExpressionNode[arguments.Length];
             for (int i = 0; i < arguments.Length; i++)
             {
