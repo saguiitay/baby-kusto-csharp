@@ -2,7 +2,7 @@
 
 Measures whether coding agents answer data questions better or faster with agent-kql than with a plain shell.
 
-Each scenario has generated data with a known answer key, and traps that catch common shortcuts. Each scenario runs twice: a **baseline** agent (PowerShell, Node.js, git) and a **tool** agent (agent-kql plus its skill).
+Each scenario has seeded data and a known answer key. Compare **baseline** (shell only), **tool** (required agent-kql) and **optional** (free choice). The last four scenarios are holdouts from recipe development.
 
 | Scenario | Data | Traps |
 |---|---|---|
@@ -13,26 +13,41 @@ Each scenario has generated data with a known answer key, and traps that catch c
 | `orders-json` | 32 MB nested JSON export | inconsistent status casing; items with no price |
 | `git-history` | generated repo with merges and a binary file | one author under two emails; merge commits |
 | `service-triage` | 400k-row CSV, deploy JSON and a 160k-entry text log | 9 questions across sources; a bad deploy; `error` in INFO lines; mixed-case service names |
+| `audit-window` | 120k nested JSONL events | half-open time window, case variation, per-user thresholds |
+| `ci-regression` | before/after job timings | failed runs, unmatched jobs, rounding order |
+| `payment-revisions` | payment history and customer CSVs | shuffled revisions, changed amounts, missing customers |
+| `small-stock` | 100 CSV rows | quoted commas, per-item shortfalls, tool startup overhead |
 
 ## Run
 
 ```powershell
 dotnet publish src\BabyKusto.Cli -c Release -r win-x64 -o src\BabyKusto.Cli\bin\publish   # precompiled; prompts use it
-node eval\agent-kql\generate.mjs              # data, prompts and key in %TEMP%\akql-eval
+$root = Join-Path $env:TEMP "akql-haiku-$([guid]::NewGuid())"
+$model = 'claude-haiku-4.5'
+node eval\agent-kql\generate.mjs $root
+node eval\agent-kql\run.mjs $root $model     # dry run: 33 sessions, no model calls
 ```
 
-Give each agent `%TEMP%\akql-eval\prompts\<scenario>.<variant>.md` as its task. The prompt names the answer file, and agents must not read the `key` folder. Record each agent's wall time, and optionally its tokens and cost, in `timings.json` (`{"<scenario>.<variant>": {"seconds": n, "inputTokens": n, "outputTokens": n, "cost": n}}`), then grade. To compare models, generate one root per model (`generate.mjs <root>`) and point each batch of agents at its root:
+**Live runs incur model charges and preapprove shell and write tools.** Use a disposable, isolated Windows environment with PowerShell 7, Node 22+, Git and authenticated Copilot CLI supporting `--usage-output-file`. Prompts are not a sandbox. Keep logs private. Use a fresh empty root per model, the same published binary and skill, and no globally configured KQL tools. Set `AKQL_EVAL_ONLY=a,b` before generation for a subset.
 
 ```powershell
-node eval\agent-kql\grade.mjs $env:TEMP\akql-eval $env:TEMP\akql-eval\timings.json
+node eval\agent-kql\run.mjs $root $model --execute
+node eval\agent-kql\grade.mjs $root
+# Optional: two additional trials per arm for just these tasks (12 more sessions).
+node eval\agent-kql\run.mjs $root $model --repeat small-stock,audit-window --count 2 --execute
+node eval\agent-kql\grade.mjs $root
 ```
 
-Data is seeded, so reruns are comparable. Set `AKQL_EVAL_ONLY=a,b` to generate only some scenarios.
+The runner rotates variant order, uses fresh working and cache directories per trial, and saves the prompt, log, status, usage and CLI traces under `runs`. Rerun without `--repeat` to resume unstarted trials. Inspect failed sessions before resuming; completed sessions are never overwritten. `AKQL_TRACE_DIR` records CLI command names, elapsed time, exit status, UTF-8 response bytes and file-cache hits, not query text or data.
+
+`results.json` separates first-trial totals from repeat statistics (mean and sample standard deviation including trial one). AIU and wall seconds per correct field include the cost of failures. `completePct` counts fully correct scenarios. Missing usage and zero-denominator ratios are null. Token totals use model metrics only, not the overlapping agent breakdown. Cached input is part of input. `kqlSeconds` measures the union of CLI execution intervals; other wall time includes model work, shell commands, startup and waiting, not just reasoning.
+
+Adoption means at least one `run`, `query` or `recipe`, even if unsuccessful. First-query success is exit code zero among adopters, not answer correctness. A retry is a subsequent query following a failed one. Discovery calls count toward CLI totals but not adoption. Review flagged protocol violations before interpreting comparisons. Manual prompts and `grade.mjs ROOT timings.json` remain available; legacy `cost` is not assumed to be AIU.
 
 ### Capability replay (no model)
 
 ```powershell
-node eval\agent-kql\grade.mjs $env:TEMP\akql-eval --replay
+node eval\agent-kql\grade.mjs $root --replay
 ```
 
 Runs one fixed CLI batch per generated scenario with a fresh cache, checks the same answer key, and reports milliseconds and response characters. It exits nonzero on mismatches, warnings or incomplete reads. It does not write agent answers or replace `results.json`. Set `AKQL_EXE` to test another published executable.

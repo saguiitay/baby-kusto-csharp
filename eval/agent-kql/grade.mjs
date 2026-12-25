@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { summarize, trialMetrics, variation } from './metrics.mjs';
 
 const root = path.resolve(process.argv[2] ?? path.join(os.tmpdir(), 'akql-eval'));
 const key = JSON.parse(fs.readFileSync(path.join(root, 'key', 'answers.json'), 'utf8'));
@@ -15,7 +16,7 @@ const normPath = (s) => norm(s).replace(/\\/g, '/').replace(/^\.\//, '');
 const check = (spec, actual) => {
   if (actual === undefined || actual === null) return false;
   switch (spec.type) {
-    case 'number': return typeof Number(actual) === 'number' && Math.abs(Number(actual) - spec.value) <= (spec.tolerance ?? 0);
+    case 'number': return (typeof actual === 'number' || (typeof actual === 'string' && actual.trim() !== '')) && Math.abs(Number(actual) - spec.value) <= (spec.tolerance ?? 0);
     case 'string': return norm(actual) === norm(spec.value);
     case 'path': return normPath(actual) === normPath(spec.value);
     case 'contains': return norm(actual).includes(spec.value);
@@ -37,32 +38,37 @@ if (replay) {
 function gradeAgents() {
   const timings = process.argv[3] ? JSON.parse(fs.readFileSync(process.argv[3], 'utf8')) : {};
   const rows = [], details = [];
-  const blank = () => ({ score: 0, max: 0, seconds: 0, commands: 0, runs: 0, inputTokens: 0, outputTokens: 0, cost: 0 });
+  const manifest = path.join(root, 'runs.json');
+  const plan = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')) : null;
   const variants = ['baseline', 'tool'];
   if (fs.existsSync(path.join(root, 'prompts', `${Object.keys(key)[0]}.optional.md`))) variants.push('optional');
-  const totals = Object.fromEntries(variants.map(v => [v, blank()]));
-  for (const [id, spec] of Object.entries(key)) {
-    for (const variant of variants) {
-      const file = path.join(root, 'out', `${id}.${variant}.json`);
-      let answer = null;
-      try { answer = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* missing or invalid answer scores zero */ }
-      let score = 0;
-      const wrong = [];
-      for (const [q, s] of Object.entries(spec)) {
-        if (answer && check(s, answer[q])) score++;
-        else wrong.push(`${q}: expected ${JSON.stringify(s.value)}, got ${JSON.stringify(answer?.[q])}`);
-      }
-      const max = Object.keys(spec).length;
-      const t = timings[`${id}.${variant}`] ?? {};
-      const tot = totals[variant];
-      tot.score += score; tot.max += max; tot.seconds += t.seconds ?? 0; tot.commands += Number(answer?.commandsRun) || 0; tot.runs++;
-      tot.inputTokens += t.inputTokens ?? 0; tot.outputTokens += t.outputTokens ?? 0; tot.cost += t.cost ?? 0;
-      rows.push({ scenario: id, variant, score: `${score}/${max}`, seconds: t.seconds ?? '', commands: answer?.commandsRun ?? '', tokensIn: t.inputTokens ?? '', tokensOut: t.outputTokens ?? '', cost: t.cost ?? '', answered: answer ? 'yes' : 'NO' });
-      if (wrong.length) details.push({ scenario: id, variant, wrong });
+  const runs = plan?.runs ?? Object.keys(key).flatMap(id => variants.map(variant => ({ id, variant, trial: 1, name: `${id}.${variant}` })));
+  for (const { id, variant, trial, name } of runs) {
+    const file = path.join(root, 'out', `${name}.json`);
+    let answer = null;
+    try { answer = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
+    catch (e) { if (!(e instanceof SyntaxError) && e.code !== 'ENOENT') throw e; }
+    const wrong = [];
+    for (const [q, s] of Object.entries(key[id])) {
+      if (!check(s, answer?.[q])) wrong.push(`${q}: expected ${JSON.stringify(s.value)}, got ${JSON.stringify(answer?.[q])}`);
     }
+    const max = Object.keys(key[id]).length;
+    const t = plan ? trialMetrics(path.join(root, 'runs', name)) : timings[name] ?? {};
+    const violation = plan && (variant === 'baseline' ? t.calls > 0 : variant === 'tool' && t.firstQuerySuccess == null);
+    rows.push({ ...t, scenario: id, variant, trial, score: max - wrong.length, max, answered: !!answer, violation });
+    if (wrong.length) details.push({ name, wrong });
+    if (violation) console.warn(`${name}: unexpected KQL usage or missing required query; review session.log`);
+    if (plan && (t.aiu == null || t.inputTokens == null || t.cachedInputTokens == null || t.outputTokens == null))
+      console.warn(`${name}: incomplete billing or token metrics; inspect usage.json`);
   }
-  console.table(rows);
-  for (const [v, t] of Object.entries(totals)) console.log(`${v.padEnd(8)} correct ${t.score}/${t.max} (${((100 * t.score) / t.max).toFixed(0)}%), total ${t.seconds}s, ${t.commands} commands` + (t.inputTokens ? `, ${t.inputTokens} input / ${t.outputTokens} output tokens, cost ${+t.cost.toFixed(3)}` : ''));
-  for (const d of details) { console.log(`\n${d.scenario} [${d.variant}]`); for (const w of d.wrong) console.log(`  - ${w}`); }
-  fs.writeFileSync(path.join(root, 'results.json'), JSON.stringify({ rows, totals, details }, null, 2));
+  // Targeted repeats must not reweight the primary comparison.
+  const totals = Object.fromEntries(variants.map(v => [v, summarize(rows.filter(r => r.variant === v && r.trial === 1))]));
+  const repeats = {};
+  for (const [name, group] of Object.entries(Object.groupBy(rows, r => `${r.scenario}.${r.variant}`))) {
+    if (group.length > 1) repeats[name] = variation(group);
+  }
+  console.table(rows, ['scenario', 'variant', 'trial', 'score', 'max', 'seconds', 'aiu', 'calls', 'failedQueries', 'cacheHits']);
+  console.table(totals, ['score', 'max', 'completePct', 'seconds', 'aiu', 'secondsPerCorrect', 'aiuPerCorrect', 'firstQuerySuccessRate', 'adoptionRate']);
+  for (const d of details) { console.log(`\n${d.name}`); for (const w of d.wrong) console.log(`  - ${w}`); }
+  fs.writeFileSync(path.join(root, 'results.json'), JSON.stringify({ model: plan?.model, rows, totals, repeats, details }, null, 2));
 }
