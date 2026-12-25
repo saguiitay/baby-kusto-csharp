@@ -10,10 +10,27 @@ namespace BabyKusto.Cli;
 
 internal sealed record WorkerResult(int ExitCode, string Stdout, string Stderr);
 
-/// <summary>Runs a request in a child worker process so a runaway query can be killed at the time limit.</summary>
+/// <summary>Runs requests with a time limit, either in this process (one-shot CLI) or in a child worker (long-lived MCP server).</summary>
 internal static class WorkerClient
 {
     public const int DefaultTimeoutSeconds = 60, MaxTimeoutSeconds = 600;
+
+    /// <summary>
+    /// Runs a request in the current process, which saves starting a second runtime per call. A watchdog ends
+    /// the whole process at the time limit, so a runaway query is still stopped. Only for one-shot CLI calls.
+    /// </summary>
+    public static async Task<WorkerResult> RunInProcessAsync(WorkerRequest request, int timeoutSeconds, CancellationToken ct)
+    {
+        timeoutSeconds = Math.Max(timeoutSeconds, MinimumTimeout(request));
+        // Queries never need the GA4 token; keep it out of reach as the child worker did.
+        Environment.SetEnvironmentVariable("GA4_ACCESS_TOKEN", null);
+        using var watchdog = new Timer(_ =>
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { error = $"Timed out after {timeoutSeconds}s. Narrow the source or query, or raise the timeout (max {MaxTimeoutSeconds}s)." }, Json.Options));
+            Environment.Exit(2);
+        }, null, TimeSpan.FromSeconds(timeoutSeconds), Timeout.InfiniteTimeSpan);
+        return await Task.Run(() => Worker.RespondAsync(request, ct), ct);
+    }
 
     public static async Task<WorkerResult> RunAsync(WorkerRequest request, int timeoutSeconds, CancellationToken ct)
     {

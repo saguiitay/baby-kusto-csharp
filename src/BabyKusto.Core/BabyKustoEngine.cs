@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -24,6 +24,33 @@ namespace BabyKusto.Core
             }
 
             _globalTables.Add(table);
+        }
+
+        /// <summary>
+        /// Evaluates an already analyzed query (whose globals include this engine's tables) and returns one
+        /// result per top-level tabular statement, so a batch such as <c>T | count; T | take 5</c> yields two results.
+        /// </summary>
+        public IReadOnlyList<EvaluationResult> EvaluateBatch(KustoCode code)
+        {
+            var diagnostics = code.GetDiagnostics().Where(d => d.Severity == "Error").ToList();
+            if (diagnostics.Count > 0)
+            {
+                throw new InvalidOperationException($"Query is malformed.\r\n{string.Join("\r\n", diagnostics.Select(diag => $"[{diag.Start}] {diag.Severity} {diag.Code} {diag.Message} {diag.Description}"))}");
+            }
+
+            var ir = code.Syntax.Accept(new IRTranslator());
+            return BabyKustoEvaluator.EvaluateAll(ir, CreateScope());
+        }
+
+        private LocalScope CreateScope()
+        {
+            var scope = new LocalScope();
+            foreach (var table in _globalTables)
+            {
+                scope.AddSymbol(table.Type, new TabularResult(table, visualizationState: null));
+            }
+
+            return scope;
         }
 
         public EvaluationResult? Evaluate(string query, bool dumpKustoTree = false, bool dumpIRTree = false)

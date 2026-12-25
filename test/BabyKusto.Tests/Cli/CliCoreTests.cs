@@ -126,6 +126,19 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Query_Batch_ReturnsOneResultPerStatement()
+    {
+        var csv = Write("batch.csv", "s,n\na,1\nb,2\n");
+        var request = new WorkerRequest { Query = "let big = T | where n > 1; T | count; big | project s", Bindings = [new Binding("T", csv)], Session = "b-" + Guid.NewGuid().ToString("N") };
+        var json = JsonSerializer.SerializeToElement(await Worker.ExecuteAsync(request, CancellationToken.None), Json.Options);
+        var results = json.GetProperty("results");
+        results.GetArrayLength().Should().Be(2);
+        results[0].GetProperty("rows")[0][0].GetInt64().Should().Be(2);
+        results[1].GetProperty("rows")[0][0].GetString().Should().Be("b");
+        json.GetProperty("inputs").TryGetProperty("T", out _).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Query_UnsupportedConstruct_IsNamedInTheError()
     {
         var csv = Write("u.csv", "s\na-b\n");

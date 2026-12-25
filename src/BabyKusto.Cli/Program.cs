@@ -97,7 +97,7 @@ static async Task<int> Run(WorkerRequest request, CliOptions options, Cancellati
     request.Session = options.Session;
     if (options.MaxRows is { } maxRows) request.MaxRows = maxRows;
     if (options.MaxCellChars is { } maxCell) request.MaxCellChars = maxCell;
-    var result = await WorkerClient.RunAsync(request, options.TimeoutSeconds, ct);
+    var result = await WorkerClient.RunInProcessAsync(request, options.TimeoutSeconds, ct);
     if (result.Stdout.Length > 0) Console.Out.Write(result.Stdout);
     if (result.Stderr.Length > 0) Console.Error.Write(result.Stderr.EndsWith('\n') ? result.Stderr : result.Stderr + "\n");
     return result.ExitCode;
@@ -168,7 +168,7 @@ static (string[] Positional, CliOptions Options) ParseOptions(string[] args)
 
 static object Describe() => new
 {
-    usage = "agent-kql run \"<KQL>\" [Table=source ...]: collects sources, runs KQL in an isolated worker, prints JSON {columns, rows, inputs, warnings}. Processes and Perf bind automatically; session tables bind by name.",
+    usage = "agent-kql run \"<KQL>\" [Table=source ...]: collects sources, runs KQL in an isolated worker, prints JSON {columns, rows, inputs, warnings}. Separate several tabular statements with ';' to get {results:[...]} from one call. Processes and Perf bind automatically; session tables bind by name.",
     autoTables = SourceCatalog.Kinds.Where(k => k.AutoTable != null).ToDictionary(k => k.AutoTable!, k => k.Columns!.Select(c => c.ToString()).ToArray()),
     sources = SourceCatalog.Kinds.Select(k => new { form = k.Form, description = k.Description, columns = k.Columns?.Select(c => c.ToString()).ToArray() }).ToArray(),
     commands = new[]

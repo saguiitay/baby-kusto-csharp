@@ -37,6 +37,18 @@ b; (null); True; False; True; False; False; True
         }
 
         [Fact]
+        public void Strcat_AcceptsManyArguments()
+        {
+            Test(@"
+print v = strcat('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 1, '-', 2.5)
+", @"
+v:string
+------------------
+abcdefgh1-2.5
+");
+        }
+
+        [Fact]
         public void DatetimeLiterals_WithZoneSuffix_AreUtc()
         {
             Test(@"

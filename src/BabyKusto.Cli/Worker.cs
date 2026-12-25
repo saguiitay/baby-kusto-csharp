@@ -61,7 +61,7 @@ internal static class Worker
     {
         var query = (request.Query ?? "").Trim();
         if (query.Length is 0 or > MaxQueryChars || query.StartsWith('.'))
-            throw new ArgumentException($"Pass one tabular KQL query (max {MaxQueryChars / 1024} KiB).");
+            throw new ArgumentException($"Pass a tabular KQL query, or several separated by ';' (max {MaxQueryChars / 1024} KiB).");
 
         var tables = new Dictionary<string, SourceTable>(StringComparer.Ordinal);
         foreach (var b in request.Bindings)
@@ -88,9 +88,7 @@ internal static class Worker
 
         var engine = new BabyKustoEngine();
         foreach (var t in tables.Values) engine.AddGlobalTable(t);
-        var columns = Array.Empty<object>();
-        var rows = new List<object?[]>();
-        var truncated = false;
+        var results = new List<Dictionary<string, object?>>();
         var truncatedCells = 0;
         try
         {
@@ -99,22 +97,28 @@ internal static class Worker
             Console.SetOut(TextWriter.Null);
             try
             {
-                if (engine.Evaluate(query) is not TabularResult result) throw new ArgumentException("Only tabular KQL results are supported.");
-                columns = ((TableSymbol)result.Type).Columns.Select(c => (object)new { name = c.Name, type = c.Type.Name }).ToArray();
-                foreach (var chunk in result.Value.GetData())
+                foreach (var evaluated in engine.EvaluateBatch(analyzed))
                 {
-                    ct.ThrowIfCancellationRequested();
-                    for (var row = 0; row < chunk.RowCount; row++)
+                    if (evaluated is not TabularResult result) throw new ArgumentException("Only tabular KQL results are supported.");
+                    var columns = ((TableSymbol)result.Type).Columns.Select(c => (object)new { name = c.Name, type = c.Type.Name }).ToArray();
+                    var rows = new List<object?[]>();
+                    var truncated = false;
+                    foreach (var chunk in result.Value.GetData())
                     {
-                        if (rows.Count == limits.MaxOutputRows) { truncated = true; break; }
-                        rows.Add(chunk.Columns.Select(c =>
+                        ct.ThrowIfCancellationRequested();
+                        for (var row = 0; row < chunk.RowCount; row++)
                         {
-                            var cell = Output.Cell(c.RawData.GetValue(row), limits.MaxCellChars, out var cut);
-                            if (cut) truncatedCells++;
-                            return cell;
-                        }).ToArray());
+                            if (rows.Count == limits.MaxOutputRows) { truncated = true; break; }
+                            rows.Add(chunk.Columns.Select(c =>
+                            {
+                                var cell = Output.Cell(c.RawData.GetValue(row), limits.MaxCellChars, out var cut);
+                                if (cut) truncatedCells++;
+                                return cell;
+                            }).ToArray());
+                        }
+                        if (truncated) break;
                     }
-                    if (truncated) break;
+                    results.Add(new Dictionary<string, object?> { ["columns"] = columns, ["rows"] = rows, ["rowCount"] = rows.Count, ["truncated"] = truncated });
                 }
             }
             finally
@@ -141,18 +145,14 @@ internal static class Worker
 
         var warnings = new List<string>();
         var inputs = tables.Values.ToDictionary(t => t.Name, t => InputSummary(t, warnings));
-        if (truncated) warnings.Add($"Output stopped at {limits.MaxOutputRows} rows; aggregate or filter further (or raise maxRows).");
+        if (results.Count == 0) throw new ArgumentException("The query has no tabular statement to return.");
+        if (results.Any(r => (bool)r["truncated"]!)) warnings.Add($"Output stopped at {limits.MaxOutputRows} rows; aggregate or filter further (or raise maxRows).");
         if (truncatedCells > 0) warnings.Add($"{truncatedCells} long cells were cut to {limits.MaxCellChars} chars.");
 
-        var response = new Dictionary<string, object?>
-        {
-            ["columns"] = columns,
-            ["rows"] = rows,
-            ["rowCount"] = rows.Count,
-            ["truncated"] = truncated,
-            ["inputs"] = inputs,
-            ["warnings"] = warnings,
-        };
+        // A batch (statements separated by ';') returns one entry per statement; a single query keeps the flat shape.
+        var response = results.Count == 1 ? results[0] : new Dictionary<string, object?> { ["results"] = results };
+        response["inputs"] = inputs;
+        response["warnings"] = warnings;
         if (request.Recipe != null) { response["recipe"] = request.Recipe; response["query"] = query; }
         return response;
     }
@@ -241,18 +241,35 @@ internal static class Worker
         {
             var request = JsonSerializer.Deserialize<WorkerRequest>(await Console.In.ReadToEndAsync(), Json.Options)
                 ?? throw new ArgumentException("Empty worker request.");
-            var result = await ExecuteAsync(request, CancellationToken.None);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(result, Json.Options);
-            if (bytes.Length > Json.MaxOutputBytes) throw new ToolException("Result is too large. Project fewer columns, aggregate, or lower maxRows/maxCellChars.");
-            using var stdout = Console.OpenStandardOutput();
-            stdout.Write(bytes);
-            stdout.WriteByte((byte)'\n');
-            return 0;
+            var result = await RespondAsync(request, CancellationToken.None);
+            if (result.Stdout.Length > 0) Console.Out.Write(result.Stdout);
+            if (result.Stderr.Length > 0) Console.Error.Write(result.Stderr);
+            return result.ExitCode;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine(Json.Error(ex));
             return 2;
+        }
+    }
+
+    /// <summary>Executes a request and renders it as the JSON the CLI prints: output on success, an error otherwise.</summary>
+    public static async Task<WorkerResult> RespondAsync(WorkerRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await ExecuteAsync(request, ct);
+            var json = JsonSerializer.Serialize(result, Json.Options);
+            if (System.Text.Encoding.UTF8.GetByteCount(json) > Json.MaxOutputBytes) throw new ToolException("Result is too large. Project fewer columns, aggregate, or lower maxRows/maxCellChars.");
+            return new WorkerResult(0, json + "\n", "");
+        }
+        catch (OperationCanceledException)
+        {
+            return new WorkerResult(2, "", JsonSerializer.Serialize(new { error = "Cancelled." }, Json.Options) + "\n");
+        }
+        catch (Exception ex)
+        {
+            return new WorkerResult(2, "", Json.Error(ex) + "\n");
         }
     }
 }

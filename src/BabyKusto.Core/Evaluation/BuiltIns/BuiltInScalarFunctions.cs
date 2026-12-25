@@ -81,15 +81,12 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
             functions.Add(Functions.Now, new ScalarFunctionInfo(new ScalarOverloadInfo(new NowFunctionImpl(), ScalarTypes.DateTime)));
             functions.Add(Functions.Ago, new ScalarFunctionInfo(new ScalarOverloadInfo(new AgoFunctionImpl(), ScalarTypes.DateTime, ScalarTypes.TimeSpan)));
 
-            // TODO: Support N-ary functions properly
+            // Kusto's strcat takes 1 to 64 arguments.
             functions.Add(
                 Functions.Strcat,
-                new ScalarFunctionInfo(
-                    new ScalarOverloadInfo(new StrcatFunctionImpl(), ScalarTypes.String, ScalarTypes.String),
-                    new ScalarOverloadInfo(new StrcatFunctionImpl(), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String),
-                    new ScalarOverloadInfo(new StrcatFunctionImpl(), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String),
-                    new ScalarOverloadInfo(new StrcatFunctionImpl(), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String),
-                    new ScalarOverloadInfo(new StrcatFunctionImpl(), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String, ScalarTypes.String)));
+                new ScalarFunctionInfo(Enumerable.Range(1, 64)
+                    .Select(n => new ScalarOverloadInfo(new StrcatFunctionImpl(), ScalarTypes.String, Enumerable.Repeat(ScalarTypes.String, n).ToArray()))
+                    .ToArray()));
 
             functions.Add(Functions.Strlen, new ScalarFunctionInfo(new ScalarOverloadInfo(new StrlenFunctionImpl(), ScalarTypes.Long, ScalarTypes.String)));
             functions.Add(Functions.ToLower, new ScalarFunctionInfo(new ScalarOverloadInfo(new ToLowerFunctionImpl(), ScalarTypes.String, ScalarTypes.String)));

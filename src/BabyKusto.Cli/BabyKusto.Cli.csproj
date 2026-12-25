@@ -13,6 +13,10 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <NuGetAudit>true</NuGetAudit>
   </PropertyGroup>
+  <!-- Precompiling roughly halves per-call startup; it needs a target runtime (dotnet publish -r win-x64). -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <PublishReadyToRun>true</PublishReadyToRun>
+  </PropertyGroup>
   <ItemGroup>
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../../opensource/modified/t-digest-csharp/LICENSE" Pack="true" PackagePath="licenses/t-digest-csharp/" />

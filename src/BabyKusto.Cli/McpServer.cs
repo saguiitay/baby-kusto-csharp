@@ -126,7 +126,7 @@ internal sealed class McpServer
                 "Anything else fails with an error that names the unsupported construct and quotes it in 'at'; rewrite only that part. dcount is exact. Bracket keyword column names such as ['missing'] or ['count']. On errors, the response lists analyzer diagnostics and table schemas.",
                 new JsonObject
                 {
-                    ["query"] = new JsonObject { ["type"] = "string", ["description"] = "One tabular KQL query." },
+                    ["query"] = new JsonObject { ["type"] = "string", ["description"] = "A tabular KQL query, or several separated by ';' (a batch, returned as 'results' in order; let statements are shared)." },
                     ["tables"] = tablesProperty.DeepClone(),
                     ["maxRows"] = new JsonObject { ["type"] = "integer", ["description"] = "Maximum rows returned (default 200, max 10000).", ["minimum"] = 1, ["maximum"] = 10000 },
                     ["timeoutSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Time limit (default 60, max 600).", ["minimum"] = 1, ["maximum"] = 600 },
