@@ -147,7 +147,7 @@ internal sealed class McpServer
             Tool("kql_drop", "Remove a session table (or all with table='*').",
                 new JsonObject { ["table"] = new JsonObject { ["type"] = "string" } }, ["table"]),
             Tool("kql_recipe",
-                "Run a ready-made analysis without writing KQL. The response includes the KQL used, so you can adapt it with kql_query.\n" +
+                "Run a ready-made analysis. Set compact=false to see the KQL.\n" +
                 string.Join("\n", Recipes.All.Select(r => $"- {r.Name}({string.Join(", ", r.Params.Select(p => p.Default == null ? p.Name : $"{p.Name}={p.Default}"))}): {r.Description}")),
                 new JsonObject
                 {
@@ -161,7 +161,7 @@ internal sealed class McpServer
 
     private static JsonObject CompactOption() => new()
     {
-        ["type"] = "boolean", ["description"] = "Names only for columns; omit paths, metadata and recipe text. Keeps warnings and input coverage."
+        ["type"] = "boolean", ["default"] = true, ["description"] = "Set false for types, metadata, source paths and recipe text."
     };
 
     private static JsonObject Tool(string name, string description, JsonObject properties, string[] required) => new()
@@ -213,7 +213,7 @@ internal sealed class McpServer
                     return Text(JsonSerializer.Serialize(new { error = $"Unknown tool '{name}'." }, Json.Options), true);
             }
             request.Session = _session;
-            if (name is "kql_query" or "kql_recipe") request.Compact = args["compact"]?.GetValue<bool>() ?? false;
+            if (name is "kql_query" or "kql_recipe") request.Compact = args["compact"]?.GetValue<bool>() ?? true;
             var result = await WorkerClient.RunAsync(request, timeout, ct);
             return result.ExitCode == 0 ? Text(result.Stdout.Trim(), false) : Text(result.Stderr.Trim(), true);
         }

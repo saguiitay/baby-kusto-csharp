@@ -30,6 +30,9 @@ with tempfile.TemporaryDirectory(prefix="agent-kql-test-") as tmp:
     assert run("describe", source)["rowCount"] == 8
     result = run("query", examples / "failed-builds.kql", "Builds=" + str(source))
     assert result["rows"] == expected
+    assert isinstance(result["columns"][0], str) and "rowCount" not in result
+    result = run("query", examples / "failed-builds.kql", "Builds=" + str(source), "--full")
+    assert result["rows"] == expected and result["rowCount"] == 2
     assert result["inputs"]["Builds"]["metadata"]["grain"] == "one row per build"
     assert not result["truncated"]
 

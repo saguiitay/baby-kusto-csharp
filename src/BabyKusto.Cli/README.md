@@ -34,7 +34,7 @@ It exposes six tools: `kql_query`, `kql_profile`, `kql_recipe`, `kql_load`, `kql
 ```sh
 agent-kql recipes [name]                                 # list all analyses or inspect just one
 agent-kql schema R=requests.csv D=deploys.json           # names and types only; MCP: kql_profile with schemaOnly=true
-agent-kql recipe log-errors path=logs\*.log              # run one; the response includes the KQL it used
+agent-kql recipe log-errors path=logs\*.log --full       # include the KQL it used
 agent-kql recipe git-history repo=. branch=main since=2026-01-01 top=5  # non-merge totals, authors, files and additions
 agent-kql profile export.json                            # columns, nulls, distinct values, top values, JSON keys, sample rows
 agent-kql run "Logs | where level == 'error' | summarize n=count() by pattern | order by n desc | take 10" Logs=log:logs
@@ -46,8 +46,8 @@ agent-kql describe                                       # sources, schemas, com
 ```
 
 - **Options:** `--max-rows N` (default 1000), `--max-cell N` (default 2000 characters), `--timeout S` (default 60, max 600), and `--session NAME` (default: `$AGENT_KQL_SESSION`, otherwise `default`).
-- **Batches:** separate several tabular statements with `;` to answer several questions in one call (`let` statements are shared). The output then has `results: [{columns, rows, rowCount, truncated}, ...]` in statement order.
-- **Output:** results print to stdout as `{columns, rows, rowCount, truncated, inputs, warnings}`. Errors print to stderr as JSON with exit code 2. A query error includes the analyzer's diagnostics and the bound table schemas.
+- **Batches:** separate tabular statements with `;` to get `results: [{columns, rows}, ...]` in statement order (`let` statements are shared).
+- **Output:** results print to stdout as `{columns, rows, inputs, warnings}`. A truncated result includes `truncated: true`. Errors print to stderr as JSON with exit code 2. A query error includes the analyzer's diagnostics and the bound table schemas.
 
 For an unambiguous typo, case mismatch or common function alias, error JSON may include `suggestedQuery`. The replacement passes Kusto analysis but has not been executed. Check the intended column and semantics before retrying with the original bindings.
 
@@ -65,7 +65,7 @@ E | summarize n=count() by bin(timestamp,1h) | top 1 by n desc
 
 `results` contains the totals, endpoints and peak hour in order. Check `warnings` and `inputs` once for the whole batch. For MCP, send the same text in one `kql_query` with `tables: {"R":"requests.csv"}`.
 
-For smaller responses add `--compact` to `run`, `query` or `recipe` (MCP: `compact: true` on `kql_query` or `kql_recipe`). `columns` becomes an array of names. Rows, statement order, warnings, `inputs` coverage and any truncation are preserved. Omit the flag for types, source paths, metadata, row counts and recipe text.
+`run`, `query` and `recipe` default to `--compact`: `columns` is an array of names. For the previous format with typed columns, paths, metadata, row counts and recipe text use `--full` (MCP: `compact: false` on `kql_query` or `kql_recipe`). Both formats retain warnings and input coverage.
 
 Use `case` for ordered conditions (first true wins, last argument is the fallback). `count_distinct` is exact. `arg_max` and `arg_min` return the extremum and the requested values from that same row; `*` includes the remaining columns. Null keys sort last. Ties, including all-null keys, select the first row encountered.
 
