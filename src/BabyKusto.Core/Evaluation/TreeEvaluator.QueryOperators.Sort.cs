@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers;
-using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -20,11 +19,10 @@ namespace BabyKusto.Core.Evaluation
         public override EvaluationResult? VisitSortOperator(IRSortOperatorNode node, EvaluationContext context)
         {
             Debug.Assert(context.Left != null);
-            var sortColumns = new (IRExpressionNode Expression, IComparer Comparer)[node.Expressions.ChildCount];
+            var sortColumns = new SortKey[node.Expressions.ChildCount];
             for (int i = 0; i < node.Expressions.ChildCount; i++)
             {
-                var orderedExpression = node.Expressions.GetTypedChild(i);
-                sortColumns[i] = (orderedExpression.Expression, BuiltInComparers.GetComparer(orderedExpression.SortDirection, orderedExpression.NullsDirection, orderedExpression.Expression.ResultType));
+                sortColumns[i] = new SortKey(node.Expressions.GetTypedChild(i));
             }
 
             var result = new SortResultTable(this, context, context.Left.Value, sortColumns);
@@ -34,11 +32,11 @@ namespace BabyKusto.Core.Evaluation
         private class SortResultTable : ITableSource
         {
             private readonly ITableSource _input;
-            private readonly (IRExpressionNode Expression, IComparer Comparer)[] _sortColumns;
+            private readonly SortKey[] _sortColumns;
             private readonly TreeEvaluator _evaluator;
             private readonly EvaluationContext _context;
 
-            public SortResultTable(TreeEvaluator evaluator, EvaluationContext context, ITableSource input, (IRExpressionNode Expression, IComparer Comparer)[] sortColumns)
+            public SortResultTable(TreeEvaluator evaluator, EvaluationContext context, ITableSource input, SortKey[] sortColumns)
             {
                 _input = input;
                 _sortColumns = sortColumns;
@@ -50,18 +48,13 @@ namespace BabyKusto.Core.Evaluation
 
             public IEnumerable<ITableChunk> GetData()
             {
-                // Input columns stay typed (concatenated, then gathered in sorted order); only sort keys are boxed for the comparers.
                 var parts = new List<Column>[_input.Type.Columns.Count];
                 for (int i = 0; i < parts.Length; i++)
                 {
                     parts[i] = new List<Column>();
                 }
 
-                var sortKeys = new List<object?>[_sortColumns.Length];
-                for (int i = 0; i < _sortColumns.Length; i++)
-                {
-                    sortKeys[i] = new List<object?>();
-                }
+                var sortKeys = new List<Column[]>();
 
                 foreach (var chunk in _input.GetData())
                 {
@@ -76,18 +69,14 @@ namespace BabyKusto.Core.Evaluation
                     }
 
                     var chunkContext = _context with { Chunk = chunk };
+                    var keys = new Column[_sortColumns.Length];
                     for (int i = 0; i < _sortColumns.Length; i++)
                     {
                         var sortExpressionResult = _sortColumns[i].Expression.Accept(_evaluator, chunkContext);
                         Debug.Assert(sortExpressionResult != null);
-                        var sortedChunkColumn = ((ColumnarResult)sortExpressionResult).Column;
-                        var keys = sortKeys[i];
-                        keys.EnsureCapacity(keys.Count + sortedChunkColumn.RowCount);
-                        for (int j = 0; j < sortedChunkColumn.RowCount; j++)
-                        {
-                            keys.Add(sortedChunkColumn.GetValue(j));
-                        }
+                        keys[i] = ((ColumnarResult)sortExpressionResult).Column;
                     }
+                    sortKeys.Add(keys);
                 }
 
                 int rowCount = parts.Length == 0 ? 0 : parts[0].Sum(c => c.RowCount);
@@ -103,52 +92,30 @@ namespace BabyKusto.Core.Evaluation
                     yield break;
                 }
 
-                var pooled = ArrayPool<int>.Shared.Rent(rowCount);
+                var pooled = ArrayPool<(int Part, int Row)>.Shared.Rent(rowCount);
                 var pooledParts = ArrayPool<int>.Shared.Rent(rowCount);
                 var pooledRows = ArrayPool<int>.Shared.Rent(rowCount);
                 try
                 {
                     var sortedIndexes = pooled.AsSpan(0, rowCount);
-                    for (int i = 0; i < sortedIndexes.Length; i++)
+                    int next = 0;
+                    for (int p = 0; p < parts[0].Count; p++)
                     {
-                        sortedIndexes[i] = i;
+                        for (int r = 0; r < parts[0][p].RowCount; r++) sortedIndexes[next++] = (p, r);
                     }
 
                     // Ties keep input order (Array.Sort alone isn't stable).
                     sortedIndexes.Sort((a, b) =>
                     {
-                        for (int i = 0; i < _sortColumns.Length; i++)
-                        {
-                            var keys = sortKeys[i];
-                            int result = _sortColumns[i].Comparer.Compare(keys[a], keys[b]);
-                            if (result != 0)
-                            {
-                                return result;
-                            }
-                        }
-
-                        return a.CompareTo(b);
+                        int result = SortKey.Compare(_sortColumns, sortKeys[a.Part], a.Row, sortKeys[b.Part], b.Row);
+                        return result != 0 ? result : a.CompareTo(b);
                     });
-
-                    // Map global row numbers to (chunk, row) once; every column gathers with the same map.
-                    var chunkStarts = new int[parts[0].Count];
-                    for (int p = 1; p < chunkStarts.Length; p++)
-                    {
-                        chunkStarts[p] = chunkStarts[p - 1] + parts[0][p - 1].RowCount;
-                    }
 
                     var partIndexes = pooledParts.AsSpan(0, rowCount);
                     var rowIndexes = pooledRows.AsSpan(0, rowCount);
                     for (int i = 0; i < rowCount; i++)
                     {
-                        var global = sortedIndexes[i];
-                        var part = Array.BinarySearch(chunkStarts, global);
-                        if (part < 0)
-                        {
-                            part = ~part - 1;
-                        }
-                        partIndexes[i] = part;
-                        rowIndexes[i] = global - chunkStarts[part];
+                        (partIndexes[i], rowIndexes[i]) = sortedIndexes[i];
                     }
 
                     for (int i = 0; i < resultColumns.Length; i++)
@@ -158,7 +125,7 @@ namespace BabyKusto.Core.Evaluation
                 }
                 finally
                 {
-                    ArrayPool<int>.Shared.Return(pooled);
+                    ArrayPool<(int, int)>.Shared.Return(pooled);
                     ArrayPool<int>.Shared.Return(pooledParts);
                     ArrayPool<int>.Shared.Return(pooledRows);
                 }

@@ -17,6 +17,38 @@ namespace KustoExecutionEngine.Core.Tests
     public class FastPathTests
     {
         [Fact]
+        public void Top_IncreasingKeysDoNotAllocateACandidatePerInputRow()
+        {
+            var engine = new BabyKustoEngine();
+            var values = Enumerable.Range(0, 50000).Select(i => (long?)i).ToArray();
+            engine.AddGlobalTable(new InMemoryTableSource(new TableSymbol("T", new ColumnSymbol("n", ScalarTypes.Long)),
+                [Column.Create(ScalarTypes.Long, values)]));
+            var result = Assert.IsType<TabularResult>(engine.Evaluate("T | top 3 by n desc"));
+            var before = System.GC.GetAllocatedBytesForCurrentThread();
+            var chunk = result.Value.GetData().Single();
+            var allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+            ((Column<long?>)chunk.Columns[0]).Span.ToArray().Should().Equal(49999L, 49998L, 49997L);
+            allocated.Should().BeLessThan(256 * 1024);
+        }
+
+        [Theory]
+        [InlineData("sort by n desc nulls first, s asc | take 3")]
+        [InlineData("top 3 by n desc nulls first")]
+        public void Ranking_StableAcrossChunksWithNullsAndTies(string ranking)
+        {
+            Test(@"
+union (datatable(n:long, s:string, id:long) [ 1,'z',1, 3,'a',2 ]),
+      (datatable(n:long, s:string, id:long) [ long(null),'n',3, 3,'a',4, 3,'b',5 ])
+| " + ranking + @" | project id", @"
+id:long
+------------------
+3
+2
+4
+");
+        }
+
+        [Fact]
         public void MvExpand_LimitDoesNotCloneDiscardedItems()
         {
             var array = new JsonArray(1);
