@@ -18,7 +18,7 @@ agent-kql query file.kql T=<source>        # same, query read from a file
 agent-kql load T=<source>                  # session table; finish before querying it. `clear` after your last query
 ```
 
-Answer several questions in **one batched `run`**: separate tabular statements with `;`; `let` statements are shared. Each statement gets its own entry in `results`. Data files of 1 MB or more are cached after the first full read, so follow-up calls on the same file are fast. Re-running a query costs little; a hand-written parse script won't beat it.
+Answer several questions in **one batched `run`**: separate tabular statements with `;`; `let` statements are shared. Each statement gets its own entry in `results`. Data and log files of 1 MB or more are cached after the first full read, so follow-up calls on the same file are fast. Re-running a query costs little; a hand-written parse script won't beat it.
 
 ## Sources
 

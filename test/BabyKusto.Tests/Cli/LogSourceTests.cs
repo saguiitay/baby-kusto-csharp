@@ -115,12 +115,13 @@ public sealed class LogSourceTests : IDisposable
 
             var cold = Log(Path.Combine(_dir, "*.log"));
             var first = Rows(cold);
-            cold.Stats.Metadata.Should().NotContainKey("readFromCache");
+            cold.Stats.Metadata.Should().NotContainKey("filesReadFromCache");
 
             var warm = Log(Path.Combine(_dir, "*.log"));
             var second = Rows(warm);
             static object?[][] Comparable(object?[][] rows) => [.. rows.Select(r => r.Select(v => v is JsonNode n ? n.ToJsonString() : v).ToArray())];
             Comparable(second).Should().BeEquivalentTo(Comparable(first), o => o.WithStrictOrdering());
+            warm.Stats.Metadata["filesReadFromCache"].Should().Be(1L);
             warm.Stats.Metadata["entriesWithoutTimestamp"].Should().Be(cold.Stats.Metadata["entriesWithoutTimestamp"]);
             warm.Stats.Warnings.Should().Equal(cold.Stats.Warnings);
             Directory.GetFiles(Path.Combine(_dir, "home", "cache"), "*.akc").Should().ContainSingle("only the large file is cached");

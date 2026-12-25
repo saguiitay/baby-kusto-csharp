@@ -129,6 +129,7 @@ internal static class LogSource
             var fileStats = new SourceStats();
             if (cache?.TryRead(SourceCatalog.LogColumns, fileStats) is { } cached)
             {
+                stats.Count("filesReadFromCache");
                 totals.AddFrom(fileStats);
                 foreach (var chunk in cached) yield return chunk;
                 continue;
