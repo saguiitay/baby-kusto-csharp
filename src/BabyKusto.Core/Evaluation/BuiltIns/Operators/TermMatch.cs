@@ -9,6 +9,7 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
 {
     internal enum TermMatchKind
     {
+        WholeString,
         Term,
         Prefix,
         Suffix,
@@ -54,7 +55,13 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         internal bool Matches(string? text, string? term)
         {
             text ??= string.Empty;
-            term = (term ?? string.Empty).Trim();
+            term ??= string.Empty;
+            if (_kind == TermMatchKind.WholeString)
+            {
+                return string.Equals(text, term, _comparison);
+            }
+
+            term = term.Trim();
             if (term.Length == 0)
             {
                 return true;

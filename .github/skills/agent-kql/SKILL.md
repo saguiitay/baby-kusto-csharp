@@ -20,7 +20,7 @@ Use `schema` only for unknown columns (MCP `kql_profile` with `schemaOnly=true`)
 - Git recipe: non-merge totals, authors, files, authors by lines added. Custom `'G=git:.?branch=main&since=2026-01-01'`: UTC author date inclusive, default HEAD, max 2000 commits before filtering. **File rows: use `dcount(commit)`**, not `count()`. `isMerge`, `author`, `timestamp`, `file` (empty for merges/empty commits), `added`, `deleted` (null for binary).
 - `log:` file/dir/glob: UTC timestamp, normalized level (fatal/crit=critical, err/fail=error, warn=warning), message including stack, pattern, props, file, line.
 - `build:` file: deduplicated diagnostics (severity, code, projectName, file, line, column, message). `tests:` file/dir/glob: resultsFile, fullName, outcome (passed/failed/skipped/other), durationMs.
-- CSV/TSV/JSON/JSONL: first 1000 records infer types. Missing strings `""`, numbers null. Nested: `mv-expand item=items | extend price=todouble(item.unitPrice)`.
+- CSV/TSV/JSON/JSONL: first 1000 records infer types. Missing strings `""`, numbers null. Case-insensitive: `=~`, `!~`. Nested: `mv-expand item=items | extend price=todouble(item.unitPrice)`.
 - `Processes`, `Perf` auto-bind. `perf?seconds=N`: max-min cpuSeconds by pid. `files:<workspace-dir>` metadata; `eventlog:<name>?hours=N`.
 
 Check `warnings` and `inputs` for limits. Partial/error isn't zero. Fix only the indicated `near`/`at`; errors include schemas. Use `iff` not `case`, exact `dcount`, `countif`, `sumif`, `bin`, `extract`, `tolower`, `round`. Bracket keywords like `['count']`. Full subset: `describe`.

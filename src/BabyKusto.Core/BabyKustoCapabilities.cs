@@ -22,7 +22,7 @@ namespace BabyKusto.Core
         /// <summary>Expression operators that are not plain functions.</summary>
         public static IReadOnlyList<string> ExpressionOperators { get; } = new[]
         {
-            "in", "in~", "!in", "!in~", "has_any", "has_all", "between", "!between",
+            "=~", "!~", "in", "in~", "!in", "!in~", "has_any", "has_all", "between", "!between",
         };
 
         public static IReadOnlyList<string> ScalarFunctions => BuiltInScalarFunctions.Names.Append("pack_all").Distinct().OrderBy(n => n).ToArray();

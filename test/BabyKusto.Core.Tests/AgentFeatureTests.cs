@@ -14,6 +14,27 @@ namespace KustoExecutionEngine.Core.Tests
     public class AgentFeatureTests
     {
         [Fact]
+        public void CaseInsensitiveEquality_MatchesOnlyWholeStrings()
+        {
+            Test(@"
+datatable(s:string) ['Completed', 'completed ', 'not completed', '']
+| project eq=s =~ 'COMPLETED', ne=s !~ 'completed', exact=s == 'completed'
+", @"
+eq:bool; ne:bool; exact:bool
+------------------
+True; False; False
+False; True; False
+False; True; False
+False; True; False
+");
+            Test("print eq='A' =~ 'a', ne='a' !~ ' A'", @"
+eq:bool; ne:bool
+------------------
+True; True
+");
+        }
+
+        [Fact]
         public void In_NotIn_CaseInsensitive_DynamicArrayAndSubquery()
         {
             Test(@"

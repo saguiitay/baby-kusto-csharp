@@ -134,6 +134,8 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                 new ScalarFunctionInfo(
                     new ScalarOverloadInfo(new LogicalOrOperatorImpl(), ScalarTypes.Bool, ScalarTypes.Bool, ScalarTypes.Bool)));
 
+            operators.Add(Operators.EqualTilde, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.WholeString, caseSensitive: false, negate: false), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.BangTilde, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.WholeString, caseSensitive: false, negate: true), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.Contains, new ScalarFunctionInfo(new ScalarOverloadInfo(new ContainsOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.ContainsCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new ContainsCsOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.NotContains, new ScalarFunctionInfo(new ScalarOverloadInfo(new NotContainsOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
