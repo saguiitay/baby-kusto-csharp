@@ -47,7 +47,7 @@ namespace BabyKusto.Core.Evaluation
                 if (context.Remaining >= chunk.RowCount)
                 {
                     context.Remaining -= chunk.RowCount;
-                    return (context, chunk.ReParent(this), false);
+                    return (context, chunk.ReParent(this), ShouldBreak: context.Remaining == 0);
                 }
                 else
                 {

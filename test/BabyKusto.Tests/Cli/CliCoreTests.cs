@@ -11,6 +11,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using BabyKusto.Cli;
 using BabyKusto.Cli.Sources;
+using BabyKusto.Core;
+using BabyKusto.Core.Evaluation;
 using FluentAssertions;
 using Xunit;
 
@@ -49,6 +51,18 @@ public sealed class CliCoreTests : IDisposable
     {
         ((Action)(() => SourceSpec.Parse("data.bin"))).Should().Throw<ArgumentException>();
         ((Action)(() => SourceSpec.Parse("perf?seconds=0").IntOption("seconds", 2, 1, 600))).Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void Take_ExactChunkDoesNotPullNextChunk()
+    {
+        var source = new SourceTable("T", "test", [new("n", "long")],
+            _ => Enumerable.Range(0, SourceTable.ChunkSize * 2).Select(i => new object?[] { (long)i }), long.MaxValue);
+        var engine = new BabyKustoEngine();
+        engine.AddGlobalTable(source);
+        var result = Assert.IsType<TabularResult>(engine.Evaluate($"T | take {SourceTable.ChunkSize}"));
+        result.Value.GetData().Single().RowCount.Should().Be(SourceTable.ChunkSize);
+        source.Stats.RowsRead.Should().Be(SourceTable.ChunkSize);
     }
 
     [Fact]
