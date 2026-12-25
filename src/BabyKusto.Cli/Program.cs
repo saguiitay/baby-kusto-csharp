@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using BabyKusto.Cli;
 using BabyKusto.Cli.Sources;
+using BabyKusto.Core;
 
 if (args is ["_worker"]) return await Worker.MainAsync();
 if (args is ["mcp"]) return await McpServer.RunAsync();
@@ -188,6 +189,21 @@ static object Describe() => new
     },
     options = new[] { "--max-rows N (default 1000)", "--max-cell N (default 2000 chars)", $"--timeout S (default {WorkerClient.DefaultTimeoutSeconds}, max {WorkerClient.MaxTimeoutSeconds})", "--session NAME (default: $AGENT_KQL_SESSION or 'default')" },
     recipes = Recipes.All.Select(r => r.Name).ToArray(),
+    kql = new
+    {
+        queryOperators = BabyKustoCapabilities.QueryOperators,
+        expressionOperators = BabyKustoCapabilities.ExpressionOperators,
+        scalarFunctions = BabyKustoCapabilities.ScalarFunctions,
+        aggregateFunctions = BabyKustoCapabilities.AggregateFunctions,
+        windowFunctions = BabyKustoCapabilities.WindowFunctions,
+        notes = new[]
+        {
+            "Anything not listed fails with an error naming the unsupported construct.",
+            "dcount is exact (the accuracy argument is accepted and ignored); percentile is approximate (t-digest).",
+            "Keywords used as column names must be bracketed: ['project'], ['missing'], ['count'], ['first'], ['last'].",
+            "On Windows PowerShell, put KQL in a single-quoted string ('...' with '' for a literal quote) or in a .kql file passed to 'query'.",
+        },
+    },
     limits = new { maxInputRowsPerTable = Limits.Default.MaxInputRows, maxInputBytesPerFile = Limits.Default.MaxInputBytes, Limits.Default.MaxOutputRows, maxOutputBytes = Json.MaxOutputBytes },
     semantics = "Read-only. Queries run locally on data collected for the call (or captured in a session), never on live systems. Check 'warnings' before treating a result as complete."
 };

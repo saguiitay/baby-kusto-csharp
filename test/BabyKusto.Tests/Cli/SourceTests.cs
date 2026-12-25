@@ -186,18 +186,26 @@ public class SourceTests : IDisposable
         Git("add", ".");
         Git("commit", "-q", "-m", "rename");
         Git("commit", "-q", "--allow-empty", "-m", "empty");
+        Git("checkout", "-q", "-b", "side", "HEAD~1");
+        File.WriteAllText(Path.Combine(_dir, "c.txt"), "x\n");
+        Git("add", ".");
+        Git("commit", "-q", "-m", "side");
+        Git("checkout", "-q", "-");
+        Git("merge", "-q", "--no-ff", "--no-edit", "-m", "merge", "side");
 
         var table = GitSource.Open(SourceSpec.Parse("git:" + _dir), "Git", long.MaxValue, default);
         var rows = Read(table);
 
-        rows.Select(r => (string)r[3]!).Distinct().Should().Equal("empty", "rename", "first");
+        rows.Select(r => (string)r[3]!).Where(s => s is not ("side" or "merge")).Distinct().Should().Equal("empty", "rename", "first");
         rows.Should().OnlyContain(r => (string)r[1]! == "Test Author" && ((DateTime)r[2]!).Kind == DateTimeKind.Utc && ((string)r[0]!).Length == 40);
-        rows.Single(r => (string)r[3]! == "empty").Skip(4).Should().Equal(new object?[] { "", null, null });
-        rows.Single(r => (string)r[3]! == "rename").Skip(4).Should().Equal("sub/b.txt", 1L, 1L);
+        rows.Single(r => (string)r[3]! == "empty").Skip(4).Should().Equal(new object?[] { "", null, null, false });
+        rows.Single(r => (string)r[3]! == "merge").Skip(4).Should().Equal(new object?[] { "", null, null, true });
+        rows.Single(r => (string)r[3]! == "side").Skip(4).Should().Equal("c.txt", 1L, 0L, false);
+        rows.Single(r => (string)r[3]! == "rename").Skip(4).Should().Equal("sub/b.txt", 1L, 1L, false);
         var first = rows.Where(r => (string)r[3]! == "first").ToDictionary(r => (string)r[4]!);
-        first["a.txt"].Skip(5).Should().Equal(8L, 0L);
-        first["img.bin"].Skip(5).Should().Equal(new object?[] { null, null });
-        table.Stats.Metadata["commits"].Should().Be(3L);
+        first["a.txt"].Skip(5).Should().Equal(8L, 0L, false);
+        first["img.bin"].Skip(5).Should().Equal(new object?[] { null, null, false });
+        table.Stats.Metadata["commits"].Should().Be(5L);
 
         // Repeated enumeration sees the same captured data.
         Read(table).Should().HaveCount(rows.Count);

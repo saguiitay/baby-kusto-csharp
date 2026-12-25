@@ -9,8 +9,8 @@ using System.Text;
 namespace BabyKusto.Cli.Sources;
 
 /// <summary>
-/// Git history via <c>git log --numstat</c>: one row per commit and changed file. Commits without
-/// file changes (e.g. merges) yield a single row with an empty file. Renames report the new path.
+/// Git history of HEAD via <c>git log --numstat</c>: one row per commit and changed file. Merge commits
+/// (isMerge) and commits without file changes yield a single row with an empty file. Renames report the new path.
 /// </summary>
 internal static class GitSource
 {
@@ -79,7 +79,7 @@ internal static class GitSource
         var args = new List<string>
         {
             "log", "--no-color", "--numstat", "-M", "-n", max.ToString(CultureInfo.InvariantCulture),
-            $"--format={RecordSeparator}%H{FieldSeparator}%an{FieldSeparator}%aI{FieldSeparator}%s",
+            $"--format={RecordSeparator}%H{FieldSeparator}%an{FieldSeparator}%aI{FieldSeparator}%P{FieldSeparator}%s",
         };
         if (days is { } d) args.Add("--since=" + DateTime.UtcNow.AddDays(-d).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
 
@@ -93,7 +93,7 @@ internal static class GitSource
             var headerHasFiles = false;
             void Flush()
             {
-                if (header != null && !headerHasFiles) rows.Add([header[0], header[1], header[2], header[3], "", null, null]);
+                if (header != null && !headerHasFiles) rows.Add([header[0], header[1], header[2], header[3], "", null, null, header[4]]);
             }
 
             string? line;
@@ -103,10 +103,10 @@ internal static class GitSource
                 if (line.Length > 0 && line[0] == RecordSeparator)
                 {
                     Flush();
-                    var f = line[1..].Split(FieldSeparator, 4);
-                    if (f.Length < 4) throw new InvalidOperationException("Unexpected git log output.");
+                    var f = line[1..].Split(FieldSeparator, 5);
+                    if (f.Length < 5) throw new InvalidOperationException("Unexpected git log output.");
                     DateTime? timestamp = DateTimeOffset.TryParse(f[2], CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t.UtcDateTime : null;
-                    header = [f[0], f[1], timestamp, f[3]];
+                    header = [f[0], f[1], timestamp, f[4], f[3].Contains(' ')];
                     headerHasFiles = false;
                     commits++;
                     continue;
@@ -117,7 +117,7 @@ internal static class GitSource
                 var added = ParseCount(parts[0]);
                 var deleted = ParseCount(parts[1]);
                 if (added == null && deleted == null) binary++;
-                rows.Add([header[0], header[1], header[2], header[3], NewPath(parts[2]), added, deleted]);
+                rows.Add([header[0], header[1], header[2], header[3], NewPath(parts[2]), added, deleted, header[4]]);
                 headerHasFiles = true;
             }
             Flush();

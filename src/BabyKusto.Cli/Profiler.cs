@@ -10,7 +10,7 @@ namespace BabyKusto.Cli;
 /// <summary>One-pass column statistics so an agent can understand a dataset's shape in a single call.</summary>
 internal static class Profiler
 {
-    private const int DistinctCap = 10_000, TopValues = 5, TopKeys = 20, SampleRows = 3, SampleCellChars = 200;
+    private const int DistinctCap = 10_000, AllValuesUpTo = 25, TopValues = 10, TopKeys = 20, SampleRows = 3, SampleCellChars = 500;
 
     private sealed class ColumnStats(ColumnDef def)
     {
@@ -46,7 +46,8 @@ internal static class Profiler
             readToEnd = table.Stats.EndOfInput,
             limitReached = table.Stats.TruncatedReason,
             columns = stats.Select(Summarize).ToArray(),
-            sample = samples.Select(r => table.Columns.Select((c, i) => Output.Cell(r[i], Math.Min(maxCellChars, SampleCellChars), out _)).ToArray()).ToArray(),
+            sample = samples.Select(r => table.Columns.Select((c, i) => (c.name, value: Output.Cell(r[i], Math.Min(maxCellChars, SampleCellChars), out _))).ToDictionary(x => x.name, x => x.value)).ToArray(),
+            notes = "distinct is exact up to 10,000 values per column (distinctIsLowerBound marks larger ones). topValues lists every value when a column has at most 25 distinct values (topValuesComplete), otherwise the 10 most frequent values that occur more than once. Empty strings count as nulls.",
             metadata = table.Stats.Metadata,
             warnings = table.Stats.Warnings
         };
@@ -126,10 +127,13 @@ internal static class Profiler
         }
         if (s.Def.type is "string" or "bool" or "long" && s.Values.Count > 0)
         {
+            var complete = !s.DistinctCapped && s.Values.Count <= AllValuesUpTo;
             // Unique-ish columns (ids, timestamps as text) don't benefit from a top list.
-            var top = s.Values.OrderByDescending(kv => kv.Value).Take(TopValues).Where(kv => kv.Value > 1 || s.Values.Count <= TopValues).ToArray();
+            var top = s.Values.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                .Take(complete ? AllValuesUpTo : TopValues).Where(kv => complete || kv.Value > 1).ToArray();
             if (top.Length > 0)
                 result["topValues"] = top.Select(kv => new { value = kv.Key.Length > 100 ? kv.Key[..100] + "…" : kv.Key, count = kv.Value }).ToArray();
+            if (complete) result["topValuesComplete"] = true;
         }
         if (s.Kinds.Count > 0) result["jsonKinds"] = s.Kinds;
         if (s.Keys.Count > 0)

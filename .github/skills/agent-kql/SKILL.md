@@ -17,9 +17,9 @@ Use the already configured `agent-kql` executable (or its MCP tools `kql_recipe`
    - **Builds:** `build-issues`
    - **Git:** `churn-hotspots`
    - **Event log:** `eventlog-errors`
-2. **The data is unfamiliar:** run `agent-kql profile <source>` once. It returns the row count, each column's type, nulls, distinct values, min/max, top values, JSON keys and sample rows.
+2. **The data is unfamiliar:** run `agent-kql profile <source>` once. It returns the row count, and for each column its type, nulls, distinct count (exact up to 10,000), min/max, top values (every value when there are 25 or fewer, marked `topValuesComplete`), JSON keys, and sample rows.
 3. **Otherwise, write the query:** `agent-kql run "<KQL>" [Table=source ...]`. The result's `columns` and `rows` answer the question. `Processes` and `Perf` bind automatically when referenced.
-4. **Comparisons over time, or many queries on live data:** capture the data with `agent-kql load Name=source`, then query `Name`. Live sources are captured once, so successive queries agree. For example: `load Before=processes`, wait, `load After=processes`, then `recipe process-diff`. Run `clear` when you're done.
+4. **Comparisons over time, or many queries on live data:** capture the data with `agent-kql load Name=source`, then query `Name`. Live sources are captured once, so successive queries agree. For example: `load Before=processes`, wait, `load After=processes`, then `recipe process-diff`. Run `clear` only after your last query.
 
 Sources:
 - `processes` and `perf?seconds=N`
@@ -31,14 +31,24 @@ Sources:
 - `eventlog:<Application|System>?hours=N`
 - `.csv`, `.tsv`, `.jsonl` and `.json` files
 
-`agent-kql describe` lists every source's columns. Read only sources the user has asked about or clearly scoped. Don't scan the home directory, credential stores, unrelated workspaces or other machines.
+`agent-kql describe` lists every source's columns and exact semantics, so you don't need to verify them with other tools. Key facts:
+- **log:** an entry starts at a line with a leading timestamp; stack-trace lines are appended to it. `level` is normalized (`fatal`/`crit` become `critical`, `err`/`fail` become `error`, `warn` becomes `warning`, and so on; empty if there's no level). `pattern` groups messages that differ only in numbers, ids and quoted values. Directories and globs read only that folder, not subfolders.
+- **build:** one row per distinct diagnostic. Repeats from the build summary and from multi-targeted builds are already removed, so count rows directly. `projectName` is the project path from the trailing `[...]`.
+- **tests:** one row per test per results file; `outcome` is passed, failed (including error/timeout), skipped or other. Bind a folder of runs to compare runs.
+- **git:** history of HEAD only, newest first, `timestamp` is the author date in UTC. Merge commits (`isMerge`) and empty commits have one row with an empty `file`. Count commits with `dcount(commit)`. Reads at most 2000 commits unless you add `?max=N`; a warning says when the limit was hit.
+- **CSV/JSON:** types come from the first 1000 records. Missing string values are `""` (use `isempty()`); missing numbers are null.
+
+Read only sources the user has asked about or clearly scoped. Don't scan the home directory, credential stores, unrelated workspaces or other machines.
 
 ## Read results correctly
 
 - **Always read `warnings`.** They report everything a result doesn't cover: processes that couldn't be read, hidden files excluded (add `?includeHidden=true` to include them), values that didn't match their column type, malformed lines, and inputs or outputs cut at a limit. Mention any of these in your answer. A failed or partial result is never a zero.
 - **Check `inputs.<Table>`** for `rowsRead`, `readToEnd`, `limitReached` and source metadata.
-- **Fix failed queries from the error.** It returns JSON with analyzer `diagnostics` and every bound table's columns. Don't make a separate discovery call.
-- **If the error says the engine can't run the query:** BabyKusto supports `where`, `project`, `extend`, `summarize`, `join`, `union`, `order by`, `take`, `top`, `distinct`, `count` and `mv-expand`, with common functions such as `countif`, `dcount`, `percentile`, `bin`, `ago`, `extract`, `iff`, `strcat`, `round`, `tolower`, `toupper`, `parse_json` and `make_set`. Rewrite `x in (a, b)` as `x == a or x == b`. Don't name output columns `count`, `first` or `last`; use names like `n` or `lastSeen`. Simplify the query without changing what it asks.
+- **Fix failed queries from the error.** It returns JSON with analyzer `diagnostics` (each with a `near` snippet) and every bound table's columns. Don't make a separate discovery call.
+- **Unsupported KQL is named in the error.** `unsupported` names the construct (for example "the 'parse' operator" or "function todatetime(string)") and `at` quotes it from your query. Rewrite only that part, keeping what the query asks; the error suggests a rewrite when there's a common one. `agent-kql describe` lists every supported operator and function under `kql`.
+- **What's supported:** the tabular operators `where`, `project` (and `project-away`/`-rename`/`-keep`/`-reorder`), `extend`, `summarize`, `join`, `union`, `order by`/`sort`, `take`/`limit`, `top`, `distinct`, `count`, `mv-expand` and `let`. Expressions support `in`/`!in`/`in~`, `between`, `has`/`has_any`/`has_all`, `contains`, `startswith`, `endswith`, `matches regex` and `=~`. Functions include `iff` (there's no `case`; nest `iff`), `coalesce`, `extract`, `strcat`, `trim`, `tolower`/`toupper`, `round`, `bin`, `ago`, `gettype`, `isempty`/`isnotempty`/`isnull`/`isnotnull`, `parse_json`, `pack_all` and `tostring`/`tolong`/`todouble`. Aggregates include `count`, `countif`, `dcount`, `dcountif`, `sum`, `avg`, `min`/`max` (on numbers, dates and strings), `percentile`, `make_set`, `make_list` and `take_any`. `dcount` is exact.
+- **Column names that are KQL keywords** (`missing`, `count`, `first`, `last`, `project`) must be written as `['missing']`. Prefer names like `n` or `lastSeen` for your own output columns.
+- **Quoting on Windows PowerShell:** wrap the query in single quotes and double any single quote inside (`'It''s'`), or write it to a `.kql` file and run `agent-kql query file.kql T=source`. Run one `run` per shell call, or label each, so you can tell which result or error belongs to which query.
 - **Keep results small:** aggregate before returning rows. `--max-rows` and `--max-cell` bound the output, and `take` doesn't limit how much input is read.
 - **Perf CPU is cumulative:** `cpuSeconds` only grows, so compute `max(cpuSeconds)-min(cpuSeconds)` per process.
 - **Long sampling needs a longer timeout:** pass `--timeout` (up to 600 seconds) for long `perf` windows or very large files.

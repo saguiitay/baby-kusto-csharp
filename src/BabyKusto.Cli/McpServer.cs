@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BabyKusto.Cli.Sources;
+using BabyKusto.Core;
 
 namespace BabyKusto.Cli;
 
@@ -121,7 +122,8 @@ internal sealed class McpServer
         [
             Tool("kql_query",
                 $"Run a KQL query over local data and return JSON rows. Processes and Perf bind automatically when referenced ({auto}); session tables (kql_load) bind by name; bind anything else via 'tables'.\nSources:\n{sources}\n" +
-                "BabyKusto supports common operators (where, project, extend, summarize, join, union, order by, take, top, mv-expand, count, distinct) but not every KQL feature; 'parse' and 'x in (...)' are unsupported. On errors, the response lists analyzer diagnostics and table schemas.",
+                $"Supported operators: {string.Join(", ", BabyKustoCapabilities.QueryOperators)}. Expression operators: {string.Join(", ", BabyKustoCapabilities.ExpressionOperators)}. Scalar functions: {string.Join(", ", BabyKustoCapabilities.ScalarFunctions)}. Aggregates: {string.Join(", ", BabyKustoCapabilities.AggregateFunctions)}. Window: {string.Join(", ", BabyKustoCapabilities.WindowFunctions)}. " +
+                "Anything else fails with an error that names the unsupported construct and quotes it in 'at'; rewrite only that part. dcount is exact. Bracket keyword column names such as ['missing'] or ['count']. On errors, the response lists analyzer diagnostics and table schemas.",
                 new JsonObject
                 {
                     ["query"] = new JsonObject { ["type"] = "string", ["description"] = "One tabular KQL query." },

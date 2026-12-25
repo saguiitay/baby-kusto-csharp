@@ -126,6 +126,16 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Query_UnsupportedConstruct_IsNamedInTheError()
+    {
+        var csv = Write("u.csv", "s\na-b\n");
+        var request = new WorkerRequest { Query = "T | parse s with x '-' y", Bindings = [new Binding("T", csv)], Session = "u-" + Guid.NewGuid().ToString("N") };
+        var ex = (await ((Func<Task>)(() => Worker.ExecuteAsync(request, CancellationToken.None))).Should().ThrowAsync<ToolException>()).Which;
+        ex.Message.Should().Contain("the 'parse' operator").And.Contain("extract(");
+        JsonSerializer.SerializeToElement(ex.Details, Json.Options).GetProperty("at").GetString().Should().Be("parse s with x '-' y");
+    }
+
+    [Fact]
     public async Task Session_MaterializesLiveSources_AndReplaysWarnings()
     {
         var previous = Environment.GetEnvironmentVariable("AGENT_KQL_HOME");

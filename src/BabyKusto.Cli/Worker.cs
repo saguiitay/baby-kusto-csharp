@@ -82,7 +82,7 @@ internal static class Worker
         var schemas = tables.Values.ToDictionary(t => t.Name, t => t.Columns.Select(c => c.ToString()).ToArray());
         var analyzed = KustoCode.ParseAndAnalyze(query, GlobalState.Default.WithDatabase(new DatabaseSymbol("db", tables.Values.Select(t => t.Type).ToArray())));
         var diagnostics = analyzed.GetDiagnostics().Where(d => d.Severity == "Error")
-            .Select(d => new { position = d.Start, message = d.Message }).Take(5).ToArray();
+            .Select(d => new { position = d.Start, near = Near(query, d.Start), message = d.Message }).Take(5).ToArray();
         if (diagnostics.Length > 0)
             throw new ToolException("Query is invalid.", new { diagnostics, tables = schemas, sessionTables = session.Tables.Keys.Where(k => !tables.ContainsKey(k)) });
 
@@ -126,12 +126,17 @@ internal static class Worker
         {
             throw new ToolException(source.Message, new { tables = schemas });
         }
+        catch (Exception ex) when (Find<UnsupportedKqlException>(ex) is { } unsupported)
+        {
+            throw new ToolException(
+                $"BabyKusto doesn't support {unsupported.Construct}. Rewrite that part without changing what the query asks.{RewriteHint(unsupported.Construct)} `describe` lists the supported operators and functions.",
+                new { unsupported = unsupported.Construct, at = unsupported.QueryText, tables = schemas });
+        }
         catch (Exception ex) when (ex is not (ToolException or OperationCanceledException))
         {
             if (Environment.GetEnvironmentVariable("AGENT_KQL_DEBUG") == "1") Console.Error.WriteLine(ex);
-            throw new ToolException(
-                "Query is valid KQL but failed in BabyKusto; it may use an unsupported operator or function (e.g. 'parse' or 'x in (...)'). Simplify it.",
-                new { tables = schemas });
+            var inner = ex.GetBaseException();
+            throw new ToolException($"Query failed in BabyKusto: {inner.GetType().Name}: {inner.Message}", new { tables = schemas });
         }
 
         var warnings = new List<string>();
@@ -191,6 +196,32 @@ internal static class Worker
             catch (SourceException ex) { throw new ToolException(ex.Message); }
         }
         return new { session = session.Name, loaded };
+    }
+
+    private static string Near(string query, int position)
+    {
+        var start = Math.Clamp(position - 20, 0, query.Length);
+        var end = Math.Clamp(position + 30, start, query.Length);
+        return query[start..end];
+    }
+
+    private static string RewriteHint(string construct) => construct switch
+    {
+        _ when construct.Contains("'parse'") => " Use extract(@\"regex\", group, text) for each field instead.",
+        _ when construct.Contains("'make-series'") => " Use summarize ... by bin(timestamp, 1h) instead.",
+        _ when construct.Contains("'lookup'") => " Use join kind=leftouter instead.",
+        _ when construct.Contains("'top-nested'") => " Use summarize then top, per level.",
+        _ => "",
+    };
+
+    private static T? Find<T>(Exception? ex) where T : Exception
+    {
+        for (; ex != null; ex = ex.InnerException)
+        {
+            if (ex is T match) return match;
+            if (ex is AggregateException agg) return agg.InnerExceptions.Select(Find<T>).FirstOrDefault(s => s != null);
+        }
+        return null;
     }
 
     private static SourceException? FindSource(Exception? ex)

@@ -53,17 +53,17 @@ Bind a table as `Table=source`. `Processes` and `Perf` bind automatically when a
 | `processes` | `timestamp, pid, started, name, workingSetBytes, cpuSeconds` | One sample. |
 | `perf[?seconds=2&interval=1]` | same as `processes` | Samples over a window. `cpuSeconds` is cumulative, so use `max(cpuSeconds)-min(cpuSeconds)` per process. |
 | `files:<dir>[?includeHidden=true]` | `relativePath, directory, topDirectory, extension, sizeBytes, lastModified` | Metadata only, never file contents. The directory must be inside the current directory. Excluded entries are reported as warnings. |
-| `log:<file\|dir\|glob>` | `file, line, timestamp, level, message, pattern, props` | Text and JSON-lines logs. Stack traces are joined into one entry. `level` is normalized, and `pattern` groups similar messages. |
-| `build:<file>` | `project, file, line, column, severity, code, message` | Saved dotnet/MSBuild output, deduplicated. |
-| `tests:<file\|dir\|glob>` | `resultsFile, suite, name, fullName, outcome, durationMs, startTime, message, stackTrace` | `.trx` and JUnit `.xml` files. A directory is read one level deep. Pass several runs to find flaky tests. |
-| `git:<repo>[?max=2000&days=N]` | `commit, author, timestamp, subject, file, added, deleted` | Needs `git` on the PATH. |
+| `log:<file\|dir\|glob>` | `file, line, timestamp, level, message, pattern, props` | Text and JSON-lines logs; a directory or glob reads only that folder. An entry starts at a line with a leading timestamp, and stack-trace lines are joined into it. `timestamp` is UTC. `level` is normalized to trace, debug, info, warning, error or critical (`fatal`/`crit` become critical, `err`/`fail` become error). `pattern` replaces numbers, ids and quoted values so similar messages group together. |
+| `build:<file>` | `projectName, file, line, column, severity, code, message` | Saved dotnet/MSBuild output, one row per distinct diagnostic. Repeats from the end-of-build summary and from each target framework are removed. `projectName` is the path in the trailing `[...]` (a `.sln` for solution-level NuGet diagnostics). |
+| `tests:<file\|dir\|glob>` | `resultsFile, suite, name, fullName, outcome, durationMs, startTime, message, stackTrace` | `.trx` and JUnit `.xml` files. A directory reads only its own files, not subfolders. `outcome` is passed, failed (including error and timeout), skipped or other. Pass several runs to find flaky tests. |
+| `git:<repo>[?max=2000&days=N]` | `commit, author, timestamp, subject, file, added, deleted, isMerge` | History of HEAD, newest first. `timestamp` is the author date in UTC. Merge and empty commits have one row with an empty `file`, so count commits with `dcount(commit)`. Reads at most `max` commits and warns when it hits the limit. Needs `git` on the PATH. |
 | `eventlog:<name>[?hours=24&max=5000]` | `timestamp, logName, level, provider, eventId, message` | Windows only. |
-| `.csv` `.tsv` `.jsonl` `.ndjson` `.json` | inferred | Streamed. Column types are inferred from the first 1000 records, and nested JSON becomes `dynamic` (use member access and `mv-expand`). Use a `csv:`, `tsv:`, `jsonl:` or `json:` prefix for other file extensions. |
+| `.csv` `.tsv` `.jsonl` `.ndjson` `.json` | inferred | Streamed. Column types are inferred from the first 1000 records, and nested JSON becomes `dynamic` (use member access and `mv-expand`). Missing string values are `""`; missing numbers are null. Use a `csv:`, `tsv:`, `jsonl:` or `json:` prefix for other file extensions. |
 | `snapshot:<file.json>` | from the file | A saved `{columns, rows, metadata}` snapshot. |
 
 Inputs are streamed, so filters and aggregations work on files far larger than memory. For example, a 2-million-row, 82 MB CSV aggregates in about 11 seconds. Each source is limited to 5,000,000 rows and 4 GiB per file. Output is limited to 10,000 rows and 8 MiB. Hitting an input limit produces a warning, never a silent partial answer.
 
-BabyKusto is a subset of KQL. The `parse` operator and `x in (...)` aren't supported, and output columns can't be named `count`, `first` or `last`. Use `extract`, `==` / `or`, and names like `n` or `lastSeen` instead. On large inputs, prefer `top N by X` over `order by X | take N`: it keeps only N rows in memory.
+BabyKusto is a subset of KQL; `describe` lists every supported operator and function under `kql`. A query that uses anything else fails with an error that names the construct (`unsupported`) and quotes it (`at`), often with a suggested rewrite, such as `extract` in place of `parse`. Column names that are KQL keywords, such as `missing` or `count`, must be bracketed (`['missing']`). `dcount` is exact. On large inputs, prefer `top N by X` over `order by X | take N`: it keeps only N rows in memory.
 
 ## Sessions
 
