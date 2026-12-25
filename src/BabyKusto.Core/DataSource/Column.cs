@@ -112,6 +112,9 @@ namespace BabyKusto.Core
         /// <summary>The typed backing array; callers must not modify it.</summary>
         internal T?[] Data => _data;
 
+        /// <summary>Read-only, zero-copy view of the values.</summary>
+        public ReadOnlySpan<T?> Span => _data;
+
         public T? this[int index]
         {
             get => _data[index];
