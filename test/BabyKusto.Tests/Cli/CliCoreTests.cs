@@ -76,6 +76,48 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public void Csv_HandlesQuotingBlankLinesAndMalformedRecords()
+    {
+        var path = Write("q.csv", "a,b\r\n\"x,1\",\"say \"\"hi\"\"\"\r\n\r\n\"multi\nline\",\r\n\"bad\"tail,z\nlast,\"\"\n\"open,never closed");
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+        table.Rows().Select(r => $"{r[0]}|{r[1]}").Should().Equal("x,1|say \"hi\"", "multi\nline|", "last|");
+        table.Stats.Metadata["malformedRecords"].Should().Be(2L);
+    }
+
+    [Theory]
+    [InlineData("2026-01-02", "2026-01-02T00:00:00.0000000Z")]
+    [InlineData("2026-01-02 03:04", "2026-01-02T03:04:00.0000000Z")]
+    [InlineData("2026-01-02T03:04:05.1234567Z", "2026-01-02T03:04:05.1234567Z")]
+    [InlineData("2026-01-02t03:04:05.5+02:00", "2026-01-02T01:04:05.5000000Z")]
+    [InlineData("2026-01-02T03:04:05-0130", "2026-01-02T04:34:05.0000000Z")]
+    [InlineData("2026-02-30", null)]
+    [InlineData("2026-01-02T03:04:05.12345678", null)]
+    [InlineData("2026-01-02T24:00", null)]
+    [InlineData("2026-01-02T03:04Zx", null)]
+    public void DateTimeParser_MatchesIsoSubset(string text, string? expected)
+    {
+        var parsed = TabularSource.TryParseDateTime(text, out var value);
+        if (expected == null) { parsed.Should().BeFalse(); return; }
+        parsed.Should().BeTrue();
+        value.Kind.Should().Be(DateTimeKind.Utc);
+        value.ToString("O").Should().Be(expected);
+        TabularSource.IsoDateTime.IsMatch(text).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Batch_ReadsEachSourceOnce()
+    {
+        var path = Write("once.csv", "n\n1\n2\n3\n");
+        var reads = 0;
+        var columns = new[] { new ColumnDef("n", "long") };
+        var table = new SourceTable("T", path, columns, _ => { reads++; return File.ReadLines(path).Skip(1).Select(l => new object?[] { long.Parse(l) }); }, long.MaxValue);
+        table.Rows().Count().Should().Be(3);
+        table.Rows().Count().Should().Be(3);
+        reads.Should().Be(1);
+        table.Stats.EndOfInput.Should().BeTrue();
+    }
+
+    [Fact]
     public void RowLimit_IsReportedAsTruncation()
     {
         var path = Write("c.csv", "n\n1\n2\n3\n");

@@ -5,19 +5,29 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Microsoft.VisualBasic.FileIO;
+using BabyKusto.Core;
 
 namespace BabyKusto.Cli.Sources;
 
 /// <summary>
 /// Streams CSV, TSV, JSON Lines and JSON array files. Column types are inferred from the first
 /// <see cref="SampleSize"/> records; nested JSON becomes <c>dynamic</c>. Later values that don't fit
-/// the inferred type become null and are counted, never silently dropped.
+/// the inferred type become null and are counted, never silently dropped. Values are parsed straight
+/// into typed column chunks.
 /// </summary>
-internal static class TabularSource
+internal static partial class TabularSource
 {
     public const int SampleSize = 1000;
-    public static readonly Regex IsoDateTime = new(@"\A\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,7})?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?\z", RegexOptions.CultureInvariant);
+    private const int ByteCheckInterval = 256;
+
+    [GeneratedRegex(@"\A\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,7})?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?\z", RegexOptions.CultureInvariant)]
+    public static partial Regex IsoDateTime { get; }
+
+    [GeneratedRegex("[^A-Za-z0-9_]+")]
+    private static partial Regex NonIdentifierChars { get; }
+
+    private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = 64 };
+    private static readonly JsonSerializerOptions SerializerOptions = new() { MaxDepth = 64 };
 
     public static SourceTable Open(SourceSpec spec, string name, long maxRows, long maxBytes)
     {
@@ -28,15 +38,10 @@ internal static class TabularSource
 
         var fields = new List<string>();
         var sample = new List<IReadOnlyDictionary<string, object?>>();
-        var extraFields = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var record in Records(format, path, long.MaxValue, null))
+        foreach (var record in Records(format, path))
         {
             foreach (var key in record.Keys)
-                if (!fields.Contains(key))
-                {
-                    if (format is "csv" or "tsv" || fields.Count < 64) fields.Add(key);
-                    else extraFields.Add(key);
-                }
+                if (!fields.Contains(key) && (format is "csv" or "tsv" || fields.Count < 64)) fields.Add(key);
             sample.Add(record);
             if (sample.Count == SampleSize) break;
         }
@@ -47,114 +52,293 @@ internal static class TabularSource
         var columns = fields.Select(f => new ColumnDef(UniqueIdentifier(f, used), InferType(sample.Select(r => r.GetValueOrDefault(f))))).ToArray();
         var renamed = fields.Select((f, i) => (f, columns[i].name)).Where(x => x.f != x.name).ToDictionary(x => x.name, x => x.f);
 
-        return new SourceTable(name, spec.Text, columns, stats =>
+        return SourceTable.FromChunks(name, spec.Text, columns, stats =>
         {
             stats.Metadata["format"] = format;
             stats.Metadata["inferredFromRecords"] = (long)sample.Count;
             if (renamed.Count > 0) stats.Metadata["renamedColumns"] = renamed;
-            return Convert(Records(format, path, maxBytes, stats), fields, columns, stats);
+            var reader = new ChunkReader(fields, columns, stats);
+            return format is "csv" or "tsv"
+                ? reader.ReadCsv(path, format == "csv" ? ',' : '\t', maxBytes)
+                : reader.ReadJson(path, format, maxBytes);
         }, maxRows);
     }
 
-    private static IEnumerable<object?[]> Convert(IEnumerable<IReadOnlyDictionary<string, object?>> records, List<string> fields, ColumnDef[] columns, SourceStats stats)
+    /// <summary>Converts records into typed chunks, tracking conversion failures and unknown fields.</summary>
+    private sealed class ChunkReader(List<string> fields, ColumnDef[] columns, SourceStats stats)
     {
-        var known = new HashSet<string>(fields, StringComparer.Ordinal);
-        var failedColumns = new HashSet<string>();
-        long failures = 0, unknown = 0;
-        foreach (var record in records)
+        private readonly ChunkWriter _writer = new(columns);
+        private readonly StringPool[] _pools = [.. columns.Select(_ => new StringPool())];
+        private readonly bool[] _failedColumns = new bool[columns.Length];
+        private long _failures, _unknown;
+
+        public IEnumerable<Column[]> ReadCsv(string path, char delimiter, long maxBytes)
         {
-            var row = new object?[columns.Length];
-            for (var i = 0; i < columns.Length; i++)
+            using var stream = OpenRead(path);
+            using var text = new StreamReader(stream);
+            using var csv = new CsvReader(text, delimiter);
+            if (!csv.Read(out _)) yield break;
+            var headers = csv.GetFields();
+            if (headers.Distinct(StringComparer.Ordinal).Count() != headers.Length) throw new ArgumentException("Header fields must be unique.");
+            var target = headers.Select(h => fields.IndexOf(h)).ToArray();
+
+            long records = 0, bad = 0;
+            var kinds = _writer.Kinds;
+            while (csv.Read(out var malformed))
             {
-                try { row[i] = ConvertValue(record.GetValueOrDefault(fields[i]), columns[i].type); }
-                catch (Exception ex) when (ex is FormatException or OverflowException or InvalidOperationException)
+                if (++records % ByteCheckInterval == 0 && stream.Position > maxBytes)
                 {
-                    failures++;
-                    failedColumns.Add(columns[i].name);
+                    stats.TruncatedReason ??= $"byte limit {maxBytes:N0} reached";
+                    break;
+                }
+                if (malformed || csv.FieldCount != headers.Length) { bad++; continue; }
+                for (var i = 0; i < target.Length; i++)
+                {
+                    var c = target[i];
+                    if (c < 0) continue;
+                    if (!TryWriteText(c, kinds[c], csv[i])) Fail(c);
+                }
+                if (EndRow()) yield return _writer.Flush();
+            }
+            if (_writer.Count > 0) yield return _writer.Flush();
+            if (bad > 0)
+            {
+                stats.Metadata["malformedRecords"] = bad;
+                stats.Warnings.Add($"{bad} malformed records (wrong field count or bad quoting) were skipped.");
+            }
+            Report();
+        }
+
+        public IEnumerable<Column[]> ReadJson(string path, string format, long maxBytes)
+        {
+            var index = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < fields.Count; i++) index[fields[i]] = i;
+            // Dynamic values wrap the parsed element, so its document must outlive the row.
+            var keepDocuments = _writer.Kinds.Contains(ColumnKind.Dynamic);
+
+            using var stream = OpenRead(path);
+            long records = 0, bad = 0;
+            bool OverLimit()
+            {
+                if (++records % ByteCheckInterval != 0 || stream.Position <= maxBytes) return false;
+                stats.TruncatedReason ??= $"byte limit {maxBytes:N0} reached";
+                return true;
+            }
+
+            if (format == "jsonl")
+            {
+                using var reader = new StreamReader(stream);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (OverLimit()) break;
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    JsonDocument doc;
+                    try { doc = JsonDocument.Parse(line, DocumentOptions); }
+                    catch (JsonException) { bad++; continue; }
+                    try
+                    {
+                        if (doc.RootElement.ValueKind != JsonValueKind.Object) { bad++; continue; }
+                        WriteObject(doc.RootElement, index);
+                    }
+                    finally
+                    {
+                        if (!keepDocuments) doc.Dispose();
+                    }
+                    if (EndRow()) yield return _writer.Flush();
+                }
+                if (bad > 0)
+                {
+                    stats.Metadata["malformedRecords"] = bad;
+                    stats.Warnings.Add($"{bad} lines were not JSON objects and were skipped.");
                 }
             }
-            if (record.Count > fields.Count || record.Keys.Any(k => !known.Contains(k))) unknown++;
-            yield return row;
+            else
+            {
+                foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream, SerializerOptions).ToBlockingEnumerable())
+                {
+                    if (OverLimit()) break;
+                    if (element.ValueKind != JsonValueKind.Object) throw new ArgumentException("JSON input must be an array of objects.");
+                    WriteObject(element, index);
+                    if (EndRow()) yield return _writer.Flush();
+                }
+            }
+            if (_writer.Count > 0) yield return _writer.Flush();
+            Report();
         }
-        if (failures > 0)
+
+        private void WriteObject(JsonElement element, Dictionary<string, int> index)
         {
-            stats.Metadata["conversionFailures"] = failures;
-            stats.Warnings.Add($"{failures} values didn't match the type inferred from the first {SampleSize} records and became null (columns: {string.Join(", ", failedColumns)}).");
+            var unknown = false;
+            foreach (var property in element.EnumerateObject())
+            {
+                if (!index.TryGetValue(property.Name, out var c)) { unknown = true; continue; }
+                if (!TryWriteElement(c, _writer.Kinds[c], property.Value)) Fail(c);
+            }
+            if (unknown) _unknown++;
         }
-        if (unknown > 0) stats.Warnings.Add($"{unknown} records had fields not seen in the first {SampleSize} records; those fields were ignored.");
+
+        private bool EndRow()
+        {
+            _writer.EndRow();
+            return _writer.IsFull;
+        }
+
+        private void Fail(int column)
+        {
+            _failures++;
+            _failedColumns[column] = true;
+        }
+
+        private bool TryWriteText(int c, ColumnKind kind, ReadOnlySpan<char> text)
+        {
+            if (kind == ColumnKind.String) { _writer.SetString(c, _pools[c].Get(text)); return true; }
+            if (text.IsEmpty) return true;
+            switch (kind)
+            {
+                case ColumnKind.Long:
+                    if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l)) return false;
+                    _writer.SetLong(c, l);
+                    return true;
+                case ColumnKind.Real:
+                    if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) return false;
+                    _writer.SetReal(c, d);
+                    return true;
+                case ColumnKind.Bool:
+                    if (!bool.TryParse(text, out var b)) return false;
+                    _writer.SetBool(c, b);
+                    return true;
+                case ColumnKind.DateTime:
+                    if (!TryParseDateTime(text, out var dt)) return false;
+                    _writer.SetDateTime(c, dt);
+                    return true;
+                default:
+                    _writer.SetDynamic(c, JsonValue.Create(text.ToString()));
+                    return true;
+            }
+        }
+
+        private bool TryWriteElement(int c, ColumnKind kind, JsonElement e)
+        {
+            var valueKind = e.ValueKind;
+            if (valueKind == JsonValueKind.Null) return true;
+            switch (kind)
+            {
+                case ColumnKind.String:
+                    _writer.SetString(c, valueKind == JsonValueKind.String ? _pools[c].Get(e.GetString()!) : e.GetRawText());
+                    return true;
+                case ColumnKind.Long:
+                    if (valueKind != JsonValueKind.Number || !e.TryGetInt64(out var l)) return false;
+                    _writer.SetLong(c, l);
+                    return true;
+                case ColumnKind.Real:
+                    if (valueKind != JsonValueKind.Number || !e.TryGetDouble(out var d)) return false;
+                    _writer.SetReal(c, d);
+                    return true;
+                case ColumnKind.Bool:
+                    if (valueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
+                    _writer.SetBool(c, valueKind == JsonValueKind.True);
+                    return true;
+                case ColumnKind.DateTime:
+                    if (valueKind != JsonValueKind.String || !TryParseDateTime(e.GetString(), out var dt)) return false;
+                    _writer.SetDateTime(c, dt);
+                    return true;
+                default:
+                    _writer.SetDynamic(c, valueKind switch
+                    {
+                        JsonValueKind.Object => JsonObject.Create(e),
+                        JsonValueKind.Array => JsonArray.Create(e),
+                        _ => JsonValue.Create(e),
+                    });
+                    return true;
+            }
+        }
+
+        private void Report()
+        {
+            if (_failures > 0)
+            {
+                var names = columns.Where((_, i) => _failedColumns[i]).Select(c => c.name);
+                stats.Metadata["conversionFailures"] = _failures;
+                stats.Warnings.Add($"{_failures} values didn't match the type inferred from the first {SampleSize} records and became null (columns: {string.Join(", ", names)}).");
+            }
+            if (_unknown > 0) stats.Warnings.Add($"{_unknown} records had fields not seen in the first {SampleSize} records; those fields were ignored.");
+        }
     }
 
-    /// <summary>Yields records as field→value maps. CSV values are strings; JSON values are JsonElements.</summary>
-    public static IEnumerable<IReadOnlyDictionary<string, object?>> Records(string format, string path, long maxBytes, SourceStats? stats)
+    /// <summary>Deduplicates a column's repeated short strings, so low-cardinality text is allocated once.</summary>
+    private sealed class StringPool
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16);
-        long n = 0;
-        bool OverLimit()
+        private const int MaxEntries = 50_000, MaxLength = 128;
+        private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> _lookup;
+
+        public StringPool() => _lookup = _strings.GetAlternateLookup<ReadOnlySpan<char>>();
+
+        public string Get(ReadOnlySpan<char> text)
         {
-            if (++n % 256 != 0 || stream.Position <= maxBytes) return false;
-            if (stats != null) stats.TruncatedReason ??= $"byte limit {maxBytes:N0} reached";
-            return true;
+            if (text.IsEmpty) return "";
+            if (text.Length > MaxLength) return new string(text);
+            if (_lookup.TryGetValue(text, out var pooled)) return pooled;
+            var value = new string(text);
+            if (_strings.Count < MaxEntries) _strings.Add(value, value);
+            return value;
         }
 
+        public string Get(string text)
+        {
+            if (text.Length is 0 or > MaxLength) return text;
+            if (_strings.TryGetValue(text, out var pooled)) return pooled;
+            if (_strings.Count < MaxEntries) _strings.Add(text, text);
+            return text;
+        }
+    }
+
+    private static FileStream OpenRead(string path) =>
+        new(path, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.ReadWrite, BufferSize = 1 << 16, Options = FileOptions.SequentialScan });
+
+    /// <summary>Yields the first records as field→value maps for type inference. CSV values are strings; JSON values are JsonElements.</summary>
+    private static IEnumerable<IReadOnlyDictionary<string, object?>> Records(string format, string path)
+    {
+        using var stream = OpenRead(path);
         switch (format)
         {
             case "csv" or "tsv":
             {
-                using var reader = new StreamReader(stream);
-                using var parser = new TextFieldParser(reader) { TrimWhiteSpace = false, HasFieldsEnclosedInQuotes = true };
-                parser.SetDelimiters(format == "csv" ? "," : "\t");
-                var headers = parser.ReadFields() ?? [];
+                using var text = new StreamReader(stream);
+                using var csv = new CsvReader(text, format == "csv" ? ',' : '\t');
+                if (!csv.Read(out _)) yield break;
+                var headers = csv.GetFields();
                 if (headers.Distinct(StringComparer.Ordinal).Count() != headers.Length) throw new ArgumentException("Header fields must be unique.");
-                long bad = 0;
-                while (!parser.EndOfData)
+                while (csv.Read(out var malformed))
                 {
-                    if (OverLimit()) yield break;
-                    string[] fields;
-                    try { fields = parser.ReadFields() ?? []; }
-                    catch (MalformedLineException) { bad++; continue; }
-                    if (fields.Length != headers.Length) { bad++; continue; }
+                    if (malformed || csv.FieldCount != headers.Length) continue;
                     var record = new Dictionary<string, object?>(headers.Length, StringComparer.Ordinal);
-                    for (var i = 0; i < headers.Length; i++) record[headers[i]] = fields[i];
+                    for (var i = 0; i < headers.Length; i++) record[headers[i]] = csv.GetString(i);
                     yield return record;
-                }
-                if (bad > 0 && stats != null)
-                {
-                    stats.Metadata["malformedRecords"] = bad;
-                    stats.Warnings.Add($"{bad} malformed records (wrong field count or bad quoting) were skipped.");
                 }
                 break;
             }
             case "jsonl":
             {
                 using var reader = new StreamReader(stream);
-                long bad = 0;
                 while (reader.ReadLine() is { } line)
                 {
-                    if (OverLimit()) yield break;
                     if (string.IsNullOrWhiteSpace(line)) continue;
                     JsonElement element;
                     try
                     {
-                        using var doc = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 64 });
+                        using var doc = JsonDocument.Parse(line, DocumentOptions);
                         element = doc.RootElement.Clone();
                     }
-                    catch (JsonException) { bad++; continue; }
-                    if (element.ValueKind != JsonValueKind.Object) { bad++; continue; }
-                    yield return ToRecord(element);
-                }
-                if (bad > 0 && stats != null)
-                {
-                    stats.Metadata["malformedRecords"] = bad;
-                    stats.Warnings.Add($"{bad} lines were not JSON objects and were skipped.");
+                    catch (JsonException) { continue; }
+                    if (element.ValueKind == JsonValueKind.Object) yield return ToRecord(element);
                 }
                 break;
             }
             case "json":
             {
-                var elements = JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream, new JsonSerializerOptions { MaxDepth = 64 }).ToBlockingEnumerable();
-                foreach (var element in elements)
+                foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream, SerializerOptions).ToBlockingEnumerable())
                 {
-                    if (OverLimit()) yield break;
                     if (element.ValueKind != JsonValueKind.Object) throw new ArgumentException("JSON input must be an array of objects.");
                     yield return ToRecord(element);
                 }
@@ -174,7 +358,7 @@ internal static class TabularSource
 
     public static string UniqueIdentifier(string field, HashSet<string> used)
     {
-        var name = Regex.Replace(field.Trim(), "[^A-Za-z0-9_]+", "_").Trim('_');
+        var name = NonIdentifierChars.Replace(field.Trim(), "_").Trim('_');
         if (name.Length == 0 || char.IsDigit(name[0])) name = "_" + name;
         if (name.Length > 60) name = name[..60];
         var candidate = name;
@@ -204,42 +388,85 @@ internal static class TabularSource
         return "string";
     }
 
-    public static object? ConvertValue(object? value, string type)
+    /// <summary>
+    /// Parses the ISO 8601 subset matched by <see cref="IsoDateTime"/> without allocating: a date,
+    /// optionally a time with seconds and up to 7 fractional digits, and a Z or ±hh[:]mm offset.
+    /// Values without an offset are UTC; the result is a UTC DateTime.
+    /// </summary>
+    public static bool TryParseDateTime(ReadOnlySpan<char> s, out DateTime value)
     {
-        switch (value)
+        value = default;
+        if (s.Length < 10 || s[4] != '-' || s[7] != '-'
+            || !TryDigits(s, 0, 4, out var year) || !TryDigits(s, 5, 2, out var month) || !TryDigits(s, 8, 2, out var day))
+            return false;
+
+        int hour = 0, minute = 0, second = 0;
+        long fraction = 0, offset = 0;
+        if (s.Length > 10)
         {
-            case null: return type == "string" ? "" : null;
-            case string text:
-                if (type == "string") return text;
-                if (text.Length == 0) return null;
-                return type switch
+            if (s[10] is not ('T' or 't' or ' ') || s.Length < 16 || s[13] != ':' || !TryDigits(s, 11, 2, out hour) || !TryDigits(s, 14, 2, out minute))
+                return false;
+            var i = 16;
+            if (i < s.Length && s[i] == ':')
+            {
+                if (!TryDigits(s, i + 1, 2, out second)) return false;
+                i += 3;
+                if (i < s.Length && s[i] == '.')
                 {
-                    "long" => long.Parse(text, NumberStyles.Integer, CultureInfo.InvariantCulture),
-                    "real" => double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture),
-                    "bool" => bool.Parse(text),
-                    "datetime" => ParseDateTime(text),
-                    "dynamic" => (object?)JsonValue.Create(text),
-                    _ => throw new FormatException()
-                };
-            case JsonElement e:
-                if (e.ValueKind == JsonValueKind.Null) return type == "string" ? "" : null;
-                return type switch
+                    var start = ++i;
+                    while (i < s.Length && i - start < 7 && char.IsAsciiDigit(s[i])) fraction = fraction * 10 + (s[i++] - '0');
+                    var digits = i - start;
+                    if (digits == 0) return false;
+                    for (; digits < 7; digits++) fraction *= 10;
+                }
+            }
+            if (i < s.Length)
+            {
+                var sign = s[i];
+                if (sign is 'Z' or 'z') i++;
+                else if (sign is '+' or '-')
                 {
-                    "string" => e.ValueKind == JsonValueKind.String ? e.GetString() : e.GetRawText(),
-                    "long" when e.ValueKind == JsonValueKind.Number => e.GetInt64(),
-                    "real" when e.ValueKind == JsonValueKind.Number => e.GetDouble(),
-                    "bool" when e.ValueKind is JsonValueKind.True or JsonValueKind.False => e.GetBoolean(),
-                    "datetime" when e.ValueKind == JsonValueKind.String => ParseDateTime(e.GetString()!),
-                    "dynamic" => (object?)JsonSerializer.Deserialize<JsonNode>(e.GetRawText()),
-                    _ => throw new FormatException()
-                };
-            default: throw new FormatException();
+                    if (!TryDigits(s, i + 1, 2, out var offsetHours)) return false;
+                    i += 3;
+                    if (i < s.Length && s[i] == ':') i++;
+                    if (!TryDigits(s, i, 2, out var offsetMinutes) || offsetMinutes > 59) return false;
+                    i += 2;
+                    offset = (offsetHours * 60L + offsetMinutes) * TimeSpan.TicksPerMinute;
+                    if (offset > 14 * TimeSpan.TicksPerHour) return false;
+                    if (sign == '-') offset = -offset;
+                }
+                else return false;
+            }
+            if (i != s.Length) return false;
         }
+
+        if (year < 1 || month is < 1 or > 12 || day < 1 || day > DateTime.DaysInMonth(year, month) || hour > 23 || minute > 59 || second > 59)
+            return false;
+        var ticks = new DateTime(year, month, day, hour, minute, second).Ticks + fraction - offset;
+        if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks) return false;
+        value = new DateTime(ticks, DateTimeKind.Utc);
+        return true;
     }
 
-    public static DateTime ParseDateTime(string text)
+    public static bool TryParseDateTime(string? text, out DateTime value)
     {
-        if (!IsoDateTime.IsMatch(text)) throw new FormatException();
-        return DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime;
+        if (text != null) return TryParseDateTime(text.AsSpan(), out value);
+        value = default;
+        return false;
+    }
+
+    public static DateTime ParseDateTime(string text) =>
+        TryParseDateTime(text.AsSpan(), out var value) ? value : throw new FormatException($"Not an ISO 8601 datetime: {text}");
+
+    private static bool TryDigits(ReadOnlySpan<char> s, int start, int count, out int value)
+    {
+        value = 0;
+        if (start + count > s.Length) return false;
+        foreach (var c in s.Slice(start, count))
+        {
+            if (!char.IsAsciiDigit(c)) return false;
+            value = value * 10 + (c - '0');
+        }
+        return true;
     }
 }
