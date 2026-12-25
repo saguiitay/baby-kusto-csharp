@@ -40,7 +40,7 @@ internal sealed class Session
         var dir = Path.Combine(Root, "sessions", name);
         var manifest = Path.Combine(dir, "tables.json");
         var tables = File.Exists(manifest)
-            ? JsonSerializer.Deserialize<Dictionary<string, SessionTable>>(File.ReadAllText(manifest)) ?? []
+            ? JsonSerializer.Deserialize(File.ReadAllText(manifest), ManifestJsonContext.Default.DictionaryStringSessionTable) ?? []
             : [];
         return new Session(name, dir, new Dictionary<string, SessionTable>(tables, StringComparer.OrdinalIgnoreCase));
     }
@@ -116,7 +116,7 @@ internal sealed class Session
         System.IO.Directory.CreateDirectory(Directory);
         var manifest = Path.Combine(Directory, "tables.json");
         var temp = manifest + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(_tables));
+        File.WriteAllText(temp, JsonSerializer.Serialize(_tables, ManifestJsonContext.Default.DictionaryStringSessionTable));
         File.Move(temp, manifest, overwrite: true);
     }
 

@@ -88,7 +88,7 @@ internal static class Worker
 
         var engine = new BabyKustoEngine();
         foreach (var t in tables.Values) engine.AddGlobalTable(t);
-        var results = new List<Dictionary<string, object?>>();
+        var results = new List<QueryResult>();
         var truncatedCells = 0;
         try
         {
@@ -100,7 +100,7 @@ internal static class Worker
                 foreach (var evaluated in engine.EvaluateBatch(analyzed))
                 {
                     if (evaluated is not TabularResult result) throw new ArgumentException("Only tabular KQL results are supported.");
-                    var columns = ((TableSymbol)result.Type).Columns.Select(c => (object)new { name = c.Name, type = c.Type.Name }).ToArray();
+                    var columns = ((TableSymbol)result.Type).Columns.Select(c => new ResultColumn(c.Name, c.Type.Name)).ToArray();
                     var rows = new List<object?[]>();
                     var truncated = false;
                     foreach (var chunk in result.Value.GetData())
@@ -118,7 +118,7 @@ internal static class Worker
                         }
                         if (truncated) break;
                     }
-                    results.Add(new Dictionary<string, object?> { ["columns"] = columns, ["rows"] = rows, ["rowCount"] = rows.Count, ["truncated"] = truncated });
+                    results.Add(new QueryResult(columns, rows, rows.Count, truncated));
                 }
             }
             finally
@@ -144,31 +144,26 @@ internal static class Worker
         }
 
         var warnings = new List<string>();
-        var inputs = tables.Values.ToDictionary(t => t.Name, t => InputSummary(t, warnings));
+        var inputs = tables.Values.ToDictionary(t => t.Name, t => Summarize(t, warnings));
         if (results.Count == 0) throw new ArgumentException("The query has no tabular statement to return.");
-        if (results.Any(r => (bool)r["truncated"]!)) warnings.Add($"Output stopped at {limits.MaxOutputRows} rows; aggregate or filter further (or raise maxRows).");
+        if (results.Any(r => r.Truncated)) warnings.Add($"Output stopped at {limits.MaxOutputRows} rows; aggregate or filter further (or raise maxRows).");
         if (truncatedCells > 0) warnings.Add($"{truncatedCells} long cells were cut to {limits.MaxCellChars} chars.");
 
         // A batch (statements separated by ';') returns one entry per statement; a single query keeps the flat shape.
-        var response = results.Count == 1 ? results[0] : new Dictionary<string, object?> { ["results"] = results };
+        var response = results.Count == 1
+            ? new Dictionary<string, object?> { ["columns"] = results[0].Columns, ["rows"] = results[0].Rows, ["rowCount"] = results[0].RowCount, ["truncated"] = results[0].Truncated }
+            : new Dictionary<string, object?> { ["results"] = results };
         response["inputs"] = inputs;
         response["warnings"] = warnings;
         if (request.Recipe != null) { response["recipe"] = request.Recipe; response["query"] = query; }
         return response;
     }
 
-    public static object InputSummary(SourceTable t, List<string> warnings)
+    public static InputSummary Summarize(SourceTable t, List<string> warnings)
     {
         foreach (var w in t.Stats.Warnings) warnings.Add($"{t.Name}: {w}");
         if (t.Stats.TruncatedReason != null) warnings.Add($"{t.Name}: input stopped early ({t.Stats.TruncatedReason}); results are partial.");
-        return new
-        {
-            source = t.Source,
-            rowsRead = t.Stats.RowsRead,
-            readToEnd = t.Stats.EndOfInput,
-            limitReached = t.Stats.TruncatedReason,
-            metadata = t.Stats.Metadata.Count > 0 ? t.Stats.Metadata : null
-        };
+        return new InputSummary(t.Source, t.Stats.RowsRead, t.Stats.EndOfInput, t.Stats.TruncatedReason, t.Stats.Metadata.Count > 0 ? t.Stats.Metadata : null);
     }
 
     private static object Profile(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
@@ -277,7 +272,17 @@ internal static class Worker
 internal static class Json
 {
     public const int MaxOutputBytes = 8 * 1024 * 1024;
-    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+    /// <summary>Source-generated metadata first; reflection only for ad-hoc command payloads it doesn't cover.</summary>
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(WebJsonContext.Default, new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver())
+    };
+
+    /// <summary>Default (as-declared) naming for session manifests and snapshot files, source-generated first.</summary>
+    public static readonly JsonSerializerOptions ManifestOptions = new()
+    {
+        TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(ManifestJsonContext.Default, new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver())
+    };
 
     public static string Error(Exception ex)
     {

@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 using System.Diagnostics;
-using System.Reflection;
 using System.Text.Json;
 using BabyKusto.Cli.Sources;
 
@@ -46,7 +45,7 @@ internal static class WorkerClient
             StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
         if (string.Equals(Path.GetFileNameWithoutExtension(launcher), "dotnet", StringComparison.OrdinalIgnoreCase))
-            info.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+            info.ArgumentList.Add(Environment.GetCommandLineArgs()[0]);
         info.ArgumentList.Add("_worker");
         info.Environment.Remove("GA4_ACCESS_TOKEN");
 

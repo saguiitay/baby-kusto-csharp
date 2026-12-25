@@ -39,7 +39,11 @@ internal static class Snapshots
     {
         var full = Path.GetFullPath(path);
         var columns = ReadColumns(full);
-        return new SourceTable(name, "snapshot:" + full, columns, SourceTable.Cached(stats =>
+        return SourceTable.FromChunks(name, "snapshot:" + full, columns, stats => ReadChunks(full, columns, stats), maxRows);
+    }
+
+    private static IEnumerable<BabyKusto.Core.Column[]> ReadChunks(string full, ColumnDef[] columns, SourceStats stats)
+    {
         {
             using var doc = ReadDocument(full);
             var root = doc.RootElement;
@@ -51,20 +55,38 @@ internal static class Snapshots
                     else if (p.Name == "truncated" && p.Value.ValueKind == JsonValueKind.String)
                         stats.Warnings.Add($"The snapshot itself is partial: {p.Value.GetString()}.");
                     else
-                        stats.Metadata[p.Name] = JsonSerializer.Deserialize<JsonNode>(p.Value.GetRawText());
+                        stats.Metadata[p.Name] = JsonNode.Parse(p.Value.GetRawText());
                 }
-            var rows = new List<object?[]>();
+            var writer = new ChunkWriter(columns);
+            var kinds = writer.Kinds;
             foreach (var row in root.GetProperty("rows").EnumerateArray())
             {
                 if (row.GetArrayLength() != columns.Length) throw new ArgumentException("Snapshot row doesn't match its columns.");
-                var values = new object?[columns.Length];
                 var i = 0;
-                foreach (var cell in row.EnumerateArray()) { values[i] = FromJson(cell, columns[i].type); i++; }
-                rows.Add(values);
+                foreach (var cell in row.EnumerateArray()) SetCell(writer, i, kinds[i++], cell);
+                writer.EndRow();
+                if (writer.IsFull) yield return writer.Flush();
             }
-            return rows;
-        }), maxRows);
+            if (writer.Count > 0) yield return writer.Flush();
+        }
     }
+
+    private static void SetCell(ChunkWriter writer, int column, ColumnKind kind, JsonElement cell)
+    {
+        if (cell.ValueKind == JsonValueKind.Null) return;
+        switch (kind)
+        {
+            case ColumnKind.String: writer.SetString(column, cell.ValueKind == JsonValueKind.String ? cell.GetString() : cell.GetRawText()); break;
+            case ColumnKind.Long: writer.SetLong(column, cell.GetInt64()); break;
+            case ColumnKind.Real: writer.SetReal(column, cell.GetDouble()); break;
+            case ColumnKind.Bool: writer.SetBool(column, cell.GetBoolean()); break;
+            case ColumnKind.DateTime: writer.SetDateTime(column, ParseDateTime(cell.GetString()!)); break;
+            default: writer.SetDynamic(column, JsonNode.Parse(cell.GetRawText())); break;
+        }
+    }
+
+    private static DateTime ParseDateTime(string text) =>
+        TabularSource.TryParseDateTime(text, out var value) ? value : DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime;
 
     public static ColumnDef[] ReadColumns(string path)
     {
@@ -95,8 +117,8 @@ internal static class Snapshots
         (_, "long") => cell.GetInt64(),
         (_, "real") => cell.GetDouble(),
         (_, "bool") => cell.GetBoolean(),
-        (_, "datetime") => DateTimeOffset.Parse(cell.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime,
-        (_, "dynamic") => (object?)JsonSerializer.Deserialize<JsonNode>(cell.GetRawText()),
+        (_, "datetime") => ParseDateTime(cell.GetString()!),
+        (_, "dynamic") => JsonNode.Parse(cell.GetRawText()),
         _ => throw new ArgumentException("Unsupported snapshot column type.")
     };
 
@@ -107,14 +129,18 @@ internal static class Snapshots
         await using var writer = new Utf8JsonWriter(stream);
         writer.WriteStartObject();
         writer.WritePropertyName("columns");
-        JsonSerializer.Serialize(writer, table.Columns);
+        JsonSerializer.Serialize(writer, table.Columns, ManifestJsonContext.Default.ColumnDefArray);
         writer.WriteStartArray("rows");
-        foreach (var row in table.Rows())
+        foreach (var chunk in table.Chunks())
         {
             token.ThrowIfCancellationRequested();
-            writer.WriteStartArray();
-            foreach (var value in row) WriteValue(writer, value);
-            writer.WriteEndArray();
+            var count = chunk[0].RowCount;
+            for (var row = 0; row < count; row++)
+            {
+                writer.WriteStartArray();
+                foreach (var column in chunk) WriteCell(writer, column, row);
+                writer.WriteEndArray();
+            }
             if (writer.BytesPending > 64 * 1024) await writer.FlushAsync(token);
             if (writer.BytesCommitted > MaxSnapshotBytes) throw new ArgumentException("Snapshot would exceed its size limit; narrow the source.");
         }
@@ -124,10 +150,25 @@ internal static class Snapshots
         if (table.Stats.TruncatedReason != null) metadata["truncated"] = table.Stats.TruncatedReason;
         if (table.Stats.Warnings.Count > 0) metadata["warnings"] = table.Stats.Warnings.ToArray();
         if (extraMetadata != null) foreach (var (k, v) in extraMetadata) metadata[k] = v;
-        JsonSerializer.Serialize(writer, metadata);
+        JsonSerializer.Serialize(writer, metadata, Json.ManifestOptions);
         writer.WriteEndObject();
         await writer.FlushAsync(token);
         return table.Stats.RowsRead;
+    }
+
+    /// <summary>Writes one cell from a typed column without boxing.</summary>
+    private static void WriteCell(Utf8JsonWriter writer, BabyKusto.Core.Column column, int row)
+    {
+        switch (column)
+        {
+            case BabyKusto.Core.Column<string> s: writer.WriteStringValue(s[row]); break;
+            case BabyKusto.Core.Column<long?> l: if (l[row] is { } lv) writer.WriteNumberValue(lv); else writer.WriteNullValue(); break;
+            case BabyKusto.Core.Column<double?> d: if (d[row] is { } dv && double.IsFinite(dv)) writer.WriteNumberValue(dv); else writer.WriteNullValue(); break;
+            case BabyKusto.Core.Column<bool?> b: if (b[row] is { } bv) writer.WriteBooleanValue(bv); else writer.WriteNullValue(); break;
+            case BabyKusto.Core.Column<DateTime?> t: if (t[row] is { } tv) writer.WriteStringValue(DateTime.SpecifyKind(tv, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)); else writer.WriteNullValue(); break;
+            case BabyKusto.Core.Column<JsonNode> j: if (j[row] is { } node) node.WriteTo(writer); else writer.WriteNullValue(); break;
+            default: WriteValue(writer, column.GetValue(row)); break;
+        }
     }
 
     public static void WriteValue(Utf8JsonWriter writer, object? value)
@@ -142,7 +183,9 @@ internal static class Snapshots
             case bool b: writer.WriteBooleanValue(b); break;
             case DateTime dt: writer.WriteStringValue(DateTime.SpecifyKind(dt, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)); break;
             case JsonNode node: node.WriteTo(writer); break;
-            default: JsonSerializer.Serialize(writer, value, value.GetType()); break;
+            case int i: writer.WriteNumberValue(i); break;
+            case TimeSpan ts: writer.WriteStringValue(ts.ToString("c", CultureInfo.InvariantCulture)); break;
+            default: JsonSerializer.Serialize(writer, value, Json.ManifestOptions); break;
         }
     }
 }
