@@ -49,6 +49,20 @@ agent-kql describe                                       # sources, schemas, com
 - **Batches:** separate several tabular statements with `;` to answer several questions in one call (`let` statements are shared). The output then has `results: [{columns, rows, rowCount, truncated}, ...]` in statement order.
 - **Output:** results print to stdout as `{columns, rows, rowCount, truncated, inputs, warnings}`. Errors print to stderr as JSON with exit code 2. A query error includes the analyzer's diagnostics and the bound table schemas.
 
+### Answer related questions in one call
+
+Bind each source once. Put shared filters in `let` statements and return a small table per question. For example, save this as `errors.kql` and run `agent-kql query errors.kql R=requests.csv`:
+
+```kusto
+let V=R | where isnotnull(status);
+let E=V | where status between (500 .. 599);
+V | summarize requests=count(), failures=countif(status between (500 .. 599));
+E | summarize n=count() by endpoint | top 3 by n desc;
+E | summarize n=count() by bin(timestamp,1h) | top 1 by n desc
+```
+
+`results` contains the totals, endpoints and peak hour in order. Check `warnings` and `inputs` once for the whole batch. For MCP, send the same text in one `kql_query` with `tables: {"R":"requests.csv"}`.
+
 ## Sources
 
 Bind a table as `Table=source`. `Processes` and `Perf` bind automatically when a query references them, and session tables bind by name.
