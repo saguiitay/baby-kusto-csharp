@@ -29,6 +29,16 @@ node eval\agent-kql\grade.mjs $env:TEMP\akql-eval $env:TEMP\akql-eval\timings.js
 
 Data is seeded, so reruns are comparable. Set `AKQL_EVAL_ONLY=a,b` to generate only some scenarios.
 
+### Capability replay (no model)
+
+```powershell
+node eval\agent-kql\grade.mjs $env:TEMP\akql-eval --replay
+```
+
+Runs one fixed CLI batch per generated scenario with a fresh cache, checks the same answer key, and reports milliseconds and response characters. It exits nonzero on mismatches, warnings or incomplete reads. It does not write agent answers or replace `results.json`. Set `AKQL_EXE` to test another published executable.
+
+This measures what the tool can answer, not whether an agent writes the right query. Keep the reference queries and answer key out of agent prompts. Compare actual agent calls, retries, tokens and cost separately.
+
 ## Results, 2026-12-23 (agent-kql 0.2.0-preview)
 
 | Scenario | Baseline | Tool |
