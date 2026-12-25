@@ -72,9 +72,9 @@ BabyKusto is a subset of KQL; `describe` lists every supported operator and func
 
 `load` stores named tables in `%LOCALAPPDATA%\agent-kql\sessions\<name>`; set `AGENT_KQL_HOME` to change the location.
 - **Live sources** (processes, perf, files, git, event log) are captured once, so repeated queries agree and you can compare captures taken at different times.
-- **File sources** are stored as references and re-read on every query.
+- **File sources** are stored as references. Any CSV, TSV, JSON or JSONL file of 1 MB or more is parsed once into a typed columnar cache under `<home>\cache`. Later calls use the cache, whether the file is bound directly or through a session. An entry is used only while the file's path, size and last-write time match, and the cache is capped at 2 GB, evicting the least recently used entries. In the output, `inputs` shows `readFromCache: true` for cached reads. Set `AGENT_KQL_NO_CACHE=1` to turn the cache off.
 
-Session captures can be sensitive, so `clear` them when you're done.
+Session captures and cached files are local copies of your data, so `clear` them when you're done. `clear` removes the session and the file cache.
 
 ## Saved snapshots and GA4
 
