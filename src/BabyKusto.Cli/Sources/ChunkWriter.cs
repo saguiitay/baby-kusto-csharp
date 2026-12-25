@@ -23,8 +23,13 @@ internal sealed class ChunkWriter
     private readonly bool?[]?[] _bools;
     private readonly DateTime?[]?[] _dates;
     private readonly JsonNode?[]?[] _dynamics;
+    private readonly int[]?[] _stringIds;
 
-    public ChunkWriter(ColumnDef[] defs, int capacity = SourceTable.ChunkSize)
+    /// <param name="trackStringIds">
+    /// Also keep a caller-supplied id per string cell (see <see cref="SetString(int, string, int)"/>), read
+    /// back with <see cref="StringIds"/> after <see cref="Flush"/>.
+    /// </param>
+    public ChunkWriter(ColumnDef[] defs, int capacity = SourceTable.ChunkSize, bool trackStringIds = false)
     {
         _defs = defs;
         _capacity = capacity;
@@ -36,6 +41,10 @@ internal sealed class ChunkWriter
         _bools = new bool?[]?[n];
         _dates = new DateTime?[]?[n];
         _dynamics = new JsonNode?[]?[n];
+        _stringIds = new int[]?[n];
+        if (trackStringIds)
+            for (var i = 0; i < n; i++)
+                if (Kinds[i] == ColumnKind.String) _stringIds[i] = new int[capacity];
         Allocate();
     }
 
@@ -44,6 +53,20 @@ internal sealed class ChunkWriter
     public bool IsFull => Count == _capacity;
 
     public void SetString(int column, string? value) => _strings[column]![Count] = value;
+
+    public void SetString(int column, string value, int id)
+    {
+        _strings[column]![Count] = value;
+        _stringIds[column]![Count] = id;
+    }
+
+    /// <summary>The ids of the last flushed chunk's string column (unset cells are 0). Valid until <see cref="ClearStringIds"/>.</summary>
+    public Span<int> StringIds(int column, int count) => _stringIds[column].AsSpan(0, count);
+
+    public void ClearStringIds()
+    {
+        foreach (var ids in _stringIds) ids?.AsSpan().Clear();
+    }
     public void SetLong(int column, long? value) => _longs[column]![Count] = value;
     public void SetReal(int column, double? value) => _reals[column]![Count] = value;
     public void SetBool(int column, bool? value) => _bools[column]![Count] = value;

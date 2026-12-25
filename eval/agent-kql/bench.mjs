@@ -36,23 +36,34 @@ const cases = [
   ].join('\n'), ...triage]],
 ];
 
+// Each case starts with an empty cache: "cold" is the first call (parses the files and writes the
+// cache), "warm" the median of the next runs (what repeated agent calls on the same files see).
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'akql-bench-home-'));
+const env = { ...process.env, AGENT_KQL_HOME: home };
 const time = (args) => {
   const start = process.hrtime.bigint();
-  try { execFileSync(exe, args, { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }); }
+  try { execFileSync(exe, args, { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26, env }); }
   catch (e) { return { error: (e.stderr?.toString() || e.message).slice(0, 300) }; }
   return { ms: Number(process.hrtime.bigint() - start) / 1e6 };
 };
 
 const results = [];
 for (const [name, args] of cases) {
+  fs.rmSync(path.join(home, 'cache'), { recursive: true, force: true });
+  const cold = time(args);
   const times = [];
-  let error;
+  let error = cold.error;
   for (let i = 0; i < runs && !error; i++) { const r = time(args); if (r.error) error = r.error; else times.push(r.ms); }
   times.sort((a, b) => a - b);
-  results.push({ case: name, medianMs: error ? 'ERROR' : Math.round(times[Math.floor(times.length / 2)]), minMs: error ? '' : Math.round(times[0]) });
+  results.push(error
+    ? { case: name, coldMs: 'ERROR', warmMs: 'ERROR' }
+    : { case: name, coldMs: Math.round(cold.ms), warmMs: Math.round(times[Math.floor(times.length / 2)]) });
   if (error) console.error(`${name}: ${error}`);
 }
+fs.rmSync(home, { recursive: true, force: true });
 console.table(results);
-const total = results.reduce((s, r) => s + (typeof r.medianMs === 'number' ? r.medianMs : 0), 0);
-console.log(`total of medians: ${(total / 1000).toFixed(1)} s`);
+for (const key of ['coldMs', 'warmMs']) {
+  const total = results.reduce((s, r) => s + (typeof r[key] === 'number' ? r[key] : 0), 0);
+  console.log(`total ${key.replace('Ms', '')}: ${(total / 1000).toFixed(1)} s`);
+}
 if (process.env.AKQL_BENCH_OUT) fs.writeFileSync(process.env.AKQL_BENCH_OUT, JSON.stringify(results, null, 2));

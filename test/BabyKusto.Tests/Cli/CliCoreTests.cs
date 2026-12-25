@@ -221,6 +221,41 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public void FileCache_RoundTripsTypedColumns_AndInvalidatesOnChange()
+    {
+        var previous = Environment.GetEnvironmentVariable("AGENT_KQL_HOME");
+        Environment.SetEnvironmentVariable("AGENT_KQL_HOME", Path.Combine(_dir, "home"));
+        try
+        {
+            var lines = Enumerable.Range(0, 40_000).Select(i =>
+                $"2026-01-02T03:04:{i % 60:00}.{i % 1000:000}Z,{(i % 7 == 0 ? "" : i.ToString())},{i * 0.5},{(i % 3 == 0 ? "" : i % 2 == 0 ? "true" : "false")},\"name {i % 50}, x{(i % 1000 == 0 ? new string('y', 200) : "")}\"");
+            var path = Write("big.csv", "t,n,r,b,s\n" + string.Join("\n", lines));
+            new FileInfo(path).Length.Should().BeGreaterThan(FileCache.MinFileBytes);
+
+            TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue).Rows().Take(5).Count().Should().Be(5);
+            var parsed = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+            var first = parsed.Rows().ToList();
+            parsed.Stats.Metadata.Should().NotContainKey("readFromCache", "an abandoned read must not commit a cache entry");
+
+            var cached = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+            var second = cached.Rows().ToList();
+            cached.Stats.Metadata["readFromCache"].Should().Be(true);
+            cached.Stats.EndOfInput.Should().BeTrue();
+            second.Should().BeEquivalentTo(first, o => o.WithStrictOrdering());
+            ((DateTime)second[1][0]!).Kind.Should().Be(DateTimeKind.Utc);
+
+            File.AppendAllText(path, "\n2026-01-03T00:00:00Z,1,1,true,new");
+            var changed = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+            changed.Rows().Count().Should().Be(first.Count + 1);
+            changed.Stats.Metadata.Should().NotContainKey("readFromCache");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AGENT_KQL_HOME", previous);
+        }
+    }
+
+    [Fact]
     public async Task Mcp_HandlesHandshakeToolListAndErrors()
     {
         var server = new McpServer(TextWriter.Null);

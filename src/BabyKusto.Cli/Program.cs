@@ -47,7 +47,7 @@ try
             Write(new { dropped = Session.Open(options.Session).Drop(dropTable) });
             return 0;
         case ["clear"]:
-            Write(new { dropped = Session.Open(options.Session).Clear() });
+            Write(new { dropped = Session.Open(options.Session).Clear(), cachedFilesRemoved = FileCache.Clear() });
             return 0;
         case ["recipes"]:
             Write(Recipes.List());

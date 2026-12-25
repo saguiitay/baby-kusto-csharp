@@ -52,22 +52,27 @@ internal static partial class TabularSource
         var columns = fields.Select(f => new ColumnDef(UniqueIdentifier(f, used), InferType(sample.Select(r => r.GetValueOrDefault(f))))).ToArray();
         var renamed = fields.Select((f, i) => (f, columns[i].name)).Where(x => x.f != x.name).ToDictionary(x => x.name, x => x.f);
 
+        var cache = FileCache.For(path, format, maxBytes);
         return SourceTable.FromChunks(name, spec.Text, columns, stats =>
         {
+            if (cache?.TryRead(columns, stats) is { } cached) return cached;
             stats.Metadata["format"] = format;
             stats.Metadata["inferredFromRecords"] = (long)sample.Count;
             if (renamed.Count > 0) stats.Metadata["renamedColumns"] = renamed;
-            var reader = new ChunkReader(fields, columns, stats);
+            var reader = new ChunkReader(fields, columns, stats, cache);
             return format is "csv" or "tsv"
                 ? reader.ReadCsv(path, format == "csv" ? ',' : '\t', maxBytes)
                 : reader.ReadJson(path, format, maxBytes);
         }, maxRows);
     }
 
-    /// <summary>Converts records into typed chunks, tracking conversion failures and unknown fields.</summary>
-    private sealed class ChunkReader(List<string> fields, ColumnDef[] columns, SourceStats stats)
+    /// <summary>
+    /// Converts records into typed chunks, tracking conversion failures and unknown fields, and streams
+    /// them into the file cache when one applies.
+    /// </summary>
+    private sealed class ChunkReader(List<string> fields, ColumnDef[] columns, SourceStats stats, FileCache? cache)
     {
-        private readonly ChunkWriter _writer = new(columns);
+        private readonly ChunkWriter _writer = new(columns, trackStringIds: true);
         private readonly StringPool[] _pools = [.. columns.Select(_ => new StringPool())];
         private readonly bool[] _failedColumns = new bool[columns.Length];
         private long _failures, _unknown;
@@ -77,6 +82,7 @@ internal static partial class TabularSource
             using var stream = OpenRead(path);
             using var text = new StreamReader(stream);
             using var csv = new CsvReader(text, delimiter);
+            using var entry = cache?.BeginWrite(columns);
             if (!csv.Read(out _)) yield break;
             var headers = csv.GetFields();
             if (headers.Distinct(StringComparer.Ordinal).Count() != headers.Length) throw new ArgumentException("Header fields must be unique.");
@@ -98,15 +104,16 @@ internal static partial class TabularSource
                     if (c < 0) continue;
                     if (!TryWriteText(c, kinds[c], csv[i])) Fail(c);
                 }
-                if (EndRow()) yield return _writer.Flush();
+                if (EndRow()) yield return Emit(entry);
             }
-            if (_writer.Count > 0) yield return _writer.Flush();
+            if (_writer.Count > 0) yield return Emit(entry);
             if (bad > 0)
             {
                 stats.Metadata["malformedRecords"] = bad;
                 stats.Warnings.Add($"{bad} malformed records (wrong field count or bad quoting) were skipped.");
             }
             Report();
+            entry?.Complete(stats, Tables());
         }
 
         public IEnumerable<Column[]> ReadJson(string path, string format, long maxBytes)
@@ -117,6 +124,7 @@ internal static partial class TabularSource
             var keepDocuments = _writer.Kinds.Contains(ColumnKind.Dynamic);
 
             using var stream = OpenRead(path);
+            using var entry = cache?.BeginWrite(columns);
             long records = 0, bad = 0;
             bool OverLimit()
             {
@@ -144,7 +152,7 @@ internal static partial class TabularSource
                     {
                         if (!keepDocuments) doc.Dispose();
                     }
-                    if (EndRow()) yield return _writer.Flush();
+                    if (EndRow()) yield return Emit(entry);
                 }
                 if (bad > 0)
                 {
@@ -159,11 +167,12 @@ internal static partial class TabularSource
                     if (OverLimit()) break;
                     if (element.ValueKind != JsonValueKind.Object) throw new ArgumentException("JSON input must be an array of objects.");
                     WriteObject(element, index);
-                    if (EndRow()) yield return _writer.Flush();
+                    if (EndRow()) yield return Emit(entry);
                 }
             }
-            if (_writer.Count > 0) yield return _writer.Flush();
+            if (_writer.Count > 0) yield return Emit(entry);
             Report();
+            entry?.Complete(stats, Tables());
         }
 
         private void WriteObject(JsonElement element, Dictionary<string, int> index)
@@ -176,6 +185,16 @@ internal static partial class TabularSource
             }
             if (unknown) _unknown++;
         }
+
+        private Column[] Emit(FileCache.EntryWriter? entry)
+        {
+            var chunk = _writer.Flush();
+            entry?.Append(chunk, _writer);
+            _writer.ClearStringIds();
+            return chunk;
+        }
+
+        private IReadOnlyList<string>?[] Tables() => [.. _pools.Select(p => (IReadOnlyList<string>)p.Values)];
 
         private bool EndRow()
         {
@@ -191,7 +210,7 @@ internal static partial class TabularSource
 
         private bool TryWriteText(int c, ColumnKind kind, ReadOnlySpan<char> text)
         {
-            if (kind == ColumnKind.String) { _writer.SetString(c, _pools[c].Get(text)); return true; }
+            if (kind == ColumnKind.String) { _writer.SetString(c, _pools[c].Get(text, out var id), id); return true; }
             if (text.IsEmpty) return true;
             switch (kind)
             {
@@ -224,7 +243,8 @@ internal static partial class TabularSource
             switch (kind)
             {
                 case ColumnKind.String:
-                    _writer.SetString(c, valueKind == JsonValueKind.String ? _pools[c].Get(e.GetString()!) : e.GetRawText());
+                    if (valueKind == JsonValueKind.String) _writer.SetString(c, _pools[c].Get(e.GetString()!, out var id), id);
+                    else _writer.SetString(c, e.GetRawText(), -1);
                     return true;
                 case ColumnKind.Long:
                     if (valueKind != JsonValueKind.Number || !e.TryGetInt64(out var l)) return false;
@@ -265,34 +285,45 @@ internal static partial class TabularSource
         }
     }
 
-    /// <summary>Deduplicates a column's repeated short strings, so low-cardinality text is allocated once.</summary>
+    /// <summary>
+    /// Deduplicates a column's repeated short strings, so low-cardinality text is allocated once. Pooled
+    /// strings get a stable id (an index into <see cref="Values"/>, with 0 for empty); others get -1.
+    /// </summary>
     private sealed class StringPool
     {
         private const int MaxEntries = 50_000, MaxLength = 128;
-        private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> _lookup;
+        private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal) { [""] = 0 };
+        private readonly Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> _lookup;
 
-        public StringPool() => _lookup = _strings.GetAlternateLookup<ReadOnlySpan<char>>();
+        public StringPool() => _lookup = _ids.GetAlternateLookup<ReadOnlySpan<char>>();
 
-        public string Get(ReadOnlySpan<char> text)
+        public List<string> Values { get; } = [""];
+
+        public string Get(ReadOnlySpan<char> text, out int id)
         {
-            if (text.IsEmpty) return "";
-            if (text.Length > MaxLength) return new string(text);
-            if (_lookup.TryGetValue(text, out var pooled)) return pooled;
+            if (text.Length > MaxLength) { id = -1; return new string(text); }
+            if (_lookup.TryGetValue(text, out id)) return Values[id];
             var value = new string(text);
-            if (_strings.Count < MaxEntries) _strings.Add(value, value);
+            id = Add(value);
             return value;
         }
 
-        public string Get(string text)
+        public string Get(string text, out int id)
         {
-            if (text.Length is 0 or > MaxLength) return text;
-            if (_strings.TryGetValue(text, out var pooled)) return pooled;
-            if (_strings.Count < MaxEntries) _strings.Add(text, text);
+            if (text.Length > MaxLength) { id = -1; return text; }
+            if (_ids.TryGetValue(text, out id)) return Values[id];
+            id = Add(text);
             return text;
         }
-    }
 
+        private int Add(string value)
+        {
+            if (value.Length > MaxLength || Values.Count >= MaxEntries) return -1;
+            _ids.Add(value, Values.Count);
+            Values.Add(value);
+            return Values.Count - 1;
+        }
+    }
     private static FileStream OpenRead(string path) =>
         new(path, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.ReadWrite, BufferSize = 1 << 16, Options = FileOptions.SequentialScan });
 
