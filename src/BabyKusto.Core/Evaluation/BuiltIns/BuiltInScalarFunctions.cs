@@ -145,12 +145,27 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
             functions.Add(Functions.Iff, iffFunctionInfo);
             functions.Add(Functions.Iif, iffFunctionInfo);
 
-            functions.Add(Functions.ToInt, new ScalarFunctionInfo(new ScalarOverloadInfo(new ToIntStringFunctionImpl(), ScalarTypes.Int, ScalarTypes.String)));
-            functions.Add(Functions.ToLong, new ScalarFunctionInfo(new ScalarOverloadInfo(new ToLongStringFunctionImpl(), ScalarTypes.Long, ScalarTypes.String)));
-            var toDoubleFunctionInfo = new ScalarFunctionInfo(new ScalarOverloadInfo(new ToDoubleStringFunctionImpl(), ScalarTypes.Real, ScalarTypes.String));
+            // Dynamic and same-type overloads come first: PickOverload takes the first compatible one, and
+            // anything is compatible with String.
+            functions.Add(Functions.ToInt, new ScalarFunctionInfo(
+                new ScalarOverloadInfo(ToScalarFromDynamicFunctionImpl<int>.ToInt(), ScalarTypes.Int, ScalarTypes.Dynamic),
+                new ScalarOverloadInfo(new IdentityFunctionImpl(), ScalarTypes.Int, ScalarTypes.Int),
+                new ScalarOverloadInfo(new ToIntStringFunctionImpl(), ScalarTypes.Int, ScalarTypes.String)));
+            functions.Add(Functions.ToLong, new ScalarFunctionInfo(
+                new ScalarOverloadInfo(ToScalarFromDynamicFunctionImpl<long>.ToLong(), ScalarTypes.Long, ScalarTypes.Dynamic),
+                new ScalarOverloadInfo(new IdentityFunctionImpl(), ScalarTypes.Long, ScalarTypes.Long),
+                new ScalarOverloadInfo(new ToLongFromRealFunctionImpl(), ScalarTypes.Long, ScalarTypes.Real),
+                new ScalarOverloadInfo(new ToLongStringFunctionImpl(), ScalarTypes.Long, ScalarTypes.String)));
+            var toDoubleFunctionInfo = new ScalarFunctionInfo(
+                new ScalarOverloadInfo(ToScalarFromDynamicFunctionImpl<double>.ToDouble(), ScalarTypes.Real, ScalarTypes.Dynamic),
+                new ScalarOverloadInfo(new IdentityFunctionImpl(), ScalarTypes.Real, ScalarTypes.Real),
+                new ScalarOverloadInfo(new ToDoubleStringFunctionImpl(), ScalarTypes.Real, ScalarTypes.String));
             functions.Add(Functions.ToReal, toDoubleFunctionInfo);
             functions.Add(Functions.ToDouble, toDoubleFunctionInfo);
-            functions.Add(Functions.ToBool, new ScalarFunctionInfo(new ScalarOverloadInfo(new ToBoolStringFunctionImpl(), ScalarTypes.Bool, ScalarTypes.String)));
+            functions.Add(Functions.ToBool, new ScalarFunctionInfo(
+                new ScalarOverloadInfo(ToScalarFromDynamicFunctionImpl<bool>.ToBool(), ScalarTypes.Bool, ScalarTypes.Dynamic),
+                new ScalarOverloadInfo(new IdentityFunctionImpl(), ScalarTypes.Bool, ScalarTypes.Bool),
+                new ScalarOverloadInfo(new ToBoolStringFunctionImpl(), ScalarTypes.Bool, ScalarTypes.String)));
 
             functions.Add(Functions.ToString, new ScalarFunctionInfo(
                 new ScalarOverloadInfo(new ToStringFromIntFunctionImpl(), ScalarTypes.String, ScalarTypes.Int),

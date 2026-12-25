@@ -106,15 +106,17 @@ internal static class Worker
                     foreach (var chunk in result.Value.GetData())
                     {
                         ct.ThrowIfCancellationRequested();
+                        var chunkColumns = chunk.Columns;
                         for (var row = 0; row < chunk.RowCount; row++)
                         {
                             if (rows.Count == limits.MaxOutputRows) { truncated = true; break; }
-                            rows.Add(chunk.Columns.Select(c =>
+                            var cells = new object?[chunkColumns.Length];
+                            for (var c = 0; c < cells.Length; c++)
                             {
-                                var cell = Output.Cell(c.GetValue(row), limits.MaxCellChars, out var cut);
+                                cells[c] = Output.Cell(chunkColumns[c].GetValue(row), limits.MaxCellChars, out var cut);
                                 if (cut) truncatedCells++;
-                                return cell;
-                            }).ToArray());
+                            }
+                            rows.Add(cells);
                         }
                         if (truncated) break;
                     }

@@ -213,6 +213,40 @@ f-x; False
 ");
         }
 
+        [Fact]
+        public void Casts_FromDynamic_ConvertWithoutStringRoundTrip()
+        {
+            Test(@"
+datatable(d: dynamic) [ dynamic(39.51), dynamic('12'), dynamic(' 7.5 '), dynamic(true), dynamic({'a': 1}), dynamic(null), dynamic(3) ]
+| project a = todouble(d), b = tolong(d), c = toint(d), e = tobool(d)
+", @"
+a:real; b:long; c:int; e:bool
+------------------
+39.51; 39; 39; (null)
+12; 12; 12; True
+7.5; 7; 7; (null)
+(null); (null); (null); True
+(null); (null); (null); (null)
+(null); (null); (null); (null)
+3; 3; 3; True
+");
+        }
+
+        [Fact]
+        public void Casts_NumericAndImplicit_AreTyped()
+        {
+            Test(@"
+datatable(i: int, l: long, r: real) [ 1, 2, 0.5, int(null), long(null), real(null), 3, 4, -2.7 ]
+| project x = l * r, y = i + l, s = strcat(l, '|', r, '|', i), t = tolong(r), u = todouble(l), v = tolong(i)
+", @"
+x:real; y:long; s:string; t:long; u:real; v:long
+------------------
+1; 3; 2|0.5|1; 0; 2; 1
+(null); (null); ||; (null); (null); (null)
+-10.8; 7; 4|-2.7|3; -2; 4; 3
+");
+        }
+
         private static void Test(string query, string expectedOutput)
         {
             var engine = new BabyKustoEngine();

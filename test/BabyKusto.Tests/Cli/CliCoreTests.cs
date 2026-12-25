@@ -16,6 +16,8 @@ using Xunit;
 
 namespace BabyKusto.Tests.Cli;
 
+// Tests here and in LogSourceTests set the process-wide AGENT_KQL_HOME, so they must not run in parallel.
+[Collection("AgentKqlHome")]
 public sealed class CliCoreTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("akq-tests-").FullName;

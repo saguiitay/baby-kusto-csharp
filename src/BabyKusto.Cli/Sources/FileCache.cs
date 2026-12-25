@@ -31,8 +31,9 @@ internal sealed class FileCache
     public const long MinFileBytes = 1 << 20;
     public const long MaxCacheBytes = 2L << 30;
     private const long MaxEntryBytes = 1L << 30;
-    private const int Version = 2;
+    private const int Version = 3;
     private static readonly byte[] Magic = "AKQLC"u8.ToArray();
+    private static readonly JsonDocumentOptions CachedJsonOptions = new() { MaxDepth = 64 };
 
     private readonly string _path;
     private readonly string _key;
@@ -257,8 +258,22 @@ internal sealed class FileCache
                 break;
             }
             case Column<JsonNode> j:
-                foreach (var node in j.Span) writer.Write(node?.ToJsonString() ?? "\0");
+            {
+                // Dynamic cells are UTF-8 JSON with a length prefix (-1 = null), so loading parses the bytes directly.
+                var buffer = new ArrayBufferWriter<byte>(256);
+                using var json = new Utf8JsonWriter(buffer);
+                foreach (var node in j.Span)
+                {
+                    if (node is null) { writer.Write(-1); continue; }
+                    buffer.ResetWrittenCount();
+                    json.Reset();
+                    node.WriteTo(json);
+                    json.Flush();
+                    writer.Write(buffer.WrittenCount);
+                    writer.Write(buffer.WrittenSpan);
+                }
                 break;
+            }
             default:
                 throw new IOException("Unsupported column type for the cache.");
         }
@@ -327,11 +342,23 @@ internal sealed class FileCache
             default:
             {
                 var data = new JsonNode?[rows];
-                for (var r = 0; r < rows; r++)
+                var buffer = ArrayPool<byte>.Shared.Rent(256);
+                try
                 {
-                    var text = reader.ReadString();
-                    data[r] = text == "\0" ? null : JsonNode.Parse(text);
+                    for (var r = 0; r < rows; r++)
+                    {
+                        var length = reader.ReadInt32();
+                        if (length < 0) continue;
+                        if (length > buffer.Length)
+                        {
+                            ArrayPool<byte>.Shared.Return(buffer);
+                            buffer = ArrayPool<byte>.Shared.Rent(length);
+                        }
+                        reader.BaseStream.ReadExactly(buffer.AsSpan(0, length));
+                        data[r] = JsonNode.Parse(buffer.AsSpan(0, length), documentOptions: CachedJsonOptions);
+                    }
                 }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
                 return Column.Create(symbol, data);
             }
         }

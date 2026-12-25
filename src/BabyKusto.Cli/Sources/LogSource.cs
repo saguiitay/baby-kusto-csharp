@@ -1,11 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using BabyKusto.Core;
 
 namespace BabyKusto.Cli.Sources;
 
@@ -52,8 +54,10 @@ internal static class LogSource
     {
         spec.RejectUnknownOptions();
         var files = SourceSpec.ExpandFiles(spec.Path);
-        return new SourceTable(name, spec.Text, SourceCatalog.LogColumns, stats => Read(files, maxBytes, stats, ct), maxRows);
+        return SourceTable.FromChunks(name, spec.Text, SourceCatalog.LogColumns, stats => Read(files, maxBytes, stats, ct), maxRows);
     }
+
+    private const int FileColumn = 0, LineColumn = 1, TimestampColumn = 2, LevelColumn = 3, MessageColumn = 4, PatternColumn = 5, PropsColumn = 6;
 
     private sealed class Entry(string file, long line)
     {
@@ -75,18 +79,42 @@ internal static class LogSource
             if (text.Length > room) { Message.Append(text, 0, room); Truncated = true; }
             else Message.Append(text);
         }
-
-        public object?[] ToRow()
-        {
-            var message = Message.ToString();
-            return [File, Line, Timestamp, Level, message, Pattern(Template ?? message), Props];
-        }
     }
 
-    private static IEnumerable<object?[]> Read(string[] files, long maxBytes, SourceStats stats, CancellationToken ct)
+    /// <summary>Per-file counters; kept in a file's cache entry so cached reads report the same warnings.</summary>
+    private sealed class Counters
+    {
+        public long NoTimestamp, TruncatedMessages, BadJson;
+
+        public void Save(SourceStats stats)
+        {
+            stats.Metadata["entriesWithoutTimestamp"] = NoTimestamp;
+            stats.Metadata["truncatedMessages"] = TruncatedMessages;
+            stats.Metadata["unparsedJsonLines"] = BadJson;
+        }
+
+        public void AddFrom(SourceStats stats)
+        {
+            NoTimestamp += Get(stats, "entriesWithoutTimestamp");
+            TruncatedMessages += Get(stats, "truncatedMessages");
+            BadJson += Get(stats, "unparsedJsonLines");
+        }
+
+        private static long Get(SourceStats stats, string key) => stats.Metadata.TryGetValue(key, out var v)
+            ? v switch { long n => n, JsonElement { ValueKind: JsonValueKind.Number } e => e.GetInt64(), _ => 0 }
+            : 0;
+    }
+
+    /// <summary>
+    /// Reads each file into typed chunks (a file's entries never share a chunk with another file's). Files
+    /// large enough for the <see cref="FileCache"/> are loaded from it when unchanged, and streamed into it
+    /// otherwise.
+    /// </summary>
+    private static IEnumerable<Column[]> Read(string[] files, long maxBytes, SourceStats stats, CancellationToken ct)
     {
         stats.Metadata["files"] = (long)files.Length;
-        long noTimestamp = 0, truncatedMessages = 0, badJson = 0, binary = 0;
+        var totals = new Counters();
+        long binary = 0;
         foreach (var path in files)
         {
             if (LooksBinary(path))
@@ -96,93 +124,148 @@ internal static class LogSource
                 continue;
             }
             stats.Count("filesRead");
-            var fileName = Path.GetFileName(path);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, 1 << 16);
-            Entry? pending = null;
-            var fileHasTimestamps = false;
-            long lineNumber = 0, bytes = 0;
-            var stop = false;
 
-            object?[] Flush()
+            var cache = FileCache.For(path, "log", maxBytes);
+            var fileStats = new SourceStats();
+            if (cache?.TryRead(SourceCatalog.LogColumns, fileStats) is { } cached)
             {
-                if (pending!.Timestamp == null) noTimestamp++;
-                if (pending.Truncated) truncatedMessages++;
-                var row = pending.ToRow();
-                pending = null;
-                return row;
+                totals.AddFrom(fileStats);
+                foreach (var chunk in cached) yield return chunk;
+                continue;
             }
 
-            while (reader.ReadLine() is { } raw)
+            var counters = new Counters();
+            foreach (var chunk in ReadFile(path, maxBytes, cache, counters, fileStats, ct)) yield return chunk;
+            totals.NoTimestamp += counters.NoTimestamp;
+            totals.TruncatedMessages += counters.TruncatedMessages;
+            totals.BadJson += counters.BadJson;
+            if (fileStats.TruncatedReason != null)
             {
-                lineNumber++;
-                bytes += reader.CurrentEncoding.GetByteCount(raw) + 1;
-                if (bytes > maxBytes)
-                {
-                    stats.TruncatedReason ??= $"byte limit {maxBytes:N0} reached in {fileName}";
-                    stop = true;
-                    break;
-                }
-                if ((lineNumber & 1023) == 0) ct.ThrowIfCancellationRequested();
-
-                var line = raw.Contains('\x1B') ? Ansi.Replace(raw, "") : raw;
-                if (string.IsNullOrWhiteSpace(line)) continue;
-
-                Entry? next = null;
-                if (line[0] == '{')
-                {
-                    next = ParseJson(fileName, lineNumber, line);
-                    if (next == null) badJson++;
-                }
-                if (next == null)
-                {
-                    var m = LeadingTimestamp.Match(line);
-                    DateTime? ts = m.Success ? ParseTimestamp(m) : null;
-                    if (ts != null) fileHasTimestamps = true;
-                    var starts = ts != null || pending == null || (!fileHasTimestamps && !LooksLikeContinuation(line));
-                    if (!starts)
-                    {
-                        pending!.Append(line, newLine: true);
-                        continue;
-                    }
-                    next = new Entry(fileName, lineNumber) { Timestamp = ts };
-                    var rest = ts != null ? line[m.Length..] : line;
-                    var (level, message) = SplitLevel(rest);
-                    next.Level = level;
-                    next.Append(message, newLine: false);
-                }
-                if (pending != null) yield return Flush();
-                pending = next;
+                stats.TruncatedReason ??= fileStats.TruncatedReason;
+                break;
             }
-            if (pending != null) yield return Flush();
-            if (stop) break;
         }
 
         if (binary > 0) stats.Metadata["skippedBinaryFiles"] = binary;
-        if (truncatedMessages > 0)
+        if (totals.TruncatedMessages > 0)
         {
-            stats.Metadata["truncatedMessages"] = truncatedMessages;
-            stats.Warnings.Add($"{truncatedMessages} entries had messages longer than {MaxMessageChars:N0} characters and were truncated.");
+            stats.Metadata["truncatedMessages"] = totals.TruncatedMessages;
+            stats.Warnings.Add($"{totals.TruncatedMessages} entries had messages longer than {MaxMessageChars:N0} characters and were truncated.");
         }
-        if (badJson > 0)
+        if (totals.BadJson > 0)
         {
-            stats.Metadata["unparsedJsonLines"] = badJson;
-            stats.Warnings.Add($"{badJson} lines started with '{{' but were not JSON objects; they were read as text.");
+            stats.Metadata["unparsedJsonLines"] = totals.BadJson;
+            stats.Warnings.Add($"{totals.BadJson} lines started with '{{' but were not JSON objects; they were read as text.");
         }
-        if (noTimestamp > 0)
+        if (totals.NoTimestamp > 0)
         {
-            stats.Metadata["entriesWithoutTimestamp"] = noTimestamp;
-            stats.Warnings.Add($"{noTimestamp} entries have no recognized timestamp (timestamp is null); time filters and bins exclude them.");
+            stats.Metadata["entriesWithoutTimestamp"] = totals.NoTimestamp;
+            stats.Warnings.Add($"{totals.NoTimestamp} entries have no recognized timestamp (timestamp is null); time filters and bins exclude them.");
         }
+    }
+
+    private static IEnumerable<Column[]> ReadFile(string path, long maxBytes, FileCache? cache, Counters counters, SourceStats fileStats, CancellationToken ct)
+    {
+        var columns = SourceCatalog.LogColumns;
+        var writer = new ChunkWriter(columns, trackStringIds: true);
+        var pools = new StringPool?[columns.Length];
+        foreach (var c in (int[])[FileColumn, LevelColumn, MessageColumn, PatternColumn]) pools[c] = new StringPool();
+        using var entry = cache?.BeginWrite(columns);
+
+        var fileName = pools[FileColumn]!.Get(Path.GetFileName(path), out var fileId);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, 1 << 16);
+        Entry? pending = null;
+        var fileHasTimestamps = false;
+        long lineNumber = 0, bytes = 0;
+
+        Column[] Emit()
+        {
+            var chunk = writer.Flush();
+            entry?.Append(chunk, writer);
+            writer.ClearStringIds();
+            return chunk;
+        }
+
+        // Writes the pending entry as a row; true when the chunk is full.
+        bool Write()
+        {
+            var e = pending!;
+            pending = null;
+            if (e.Timestamp == null) counters.NoTimestamp++;
+            if (e.Truncated) counters.TruncatedMessages++;
+            var message = e.Message.ToString();
+            writer.SetString(FileColumn, fileName, fileId);
+            writer.SetLong(LineColumn, e.Line);
+            writer.SetDateTime(TimestampColumn, e.Timestamp);
+            writer.SetString(LevelColumn, pools[LevelColumn]!.Get(e.Level, out var levelId), levelId);
+            writer.SetString(MessageColumn, pools[MessageColumn]!.Get(message, out var messageId), messageId);
+            writer.SetString(PatternColumn, pools[PatternColumn]!.Get(Pattern(e.Template ?? message), out var patternId), patternId);
+            writer.SetDynamic(PropsColumn, e.Props);
+            writer.EndRow();
+            return writer.IsFull;
+        }
+
+        while (reader.ReadLine() is { } raw)
+        {
+            lineNumber++;
+            bytes += reader.CurrentEncoding.GetByteCount(raw) + 1;
+            if (bytes > maxBytes)
+            {
+                fileStats.TruncatedReason ??= $"byte limit {maxBytes:N0} reached in {fileName}";
+                break;
+            }
+            if ((lineNumber & 1023) == 0) ct.ThrowIfCancellationRequested();
+
+            var line = raw.Contains('\x1B') ? Ansi.Replace(raw, "") : raw;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+
+            Entry? next = null;
+            if (line[0] == '{')
+            {
+                next = ParseJson(fileName, lineNumber, line);
+                if (next == null) counters.BadJson++;
+            }
+            if (next == null)
+            {
+                var m = LeadingTimestamp.Match(line);
+                DateTime? ts = m.Success ? ParseTimestamp(m) : null;
+                if (ts != null) fileHasTimestamps = true;
+                var starts = ts != null || pending == null || (!fileHasTimestamps && !LooksLikeContinuation(line));
+                if (!starts)
+                {
+                    pending!.Append(line, newLine: true);
+                    continue;
+                }
+                next = new Entry(fileName, lineNumber) { Timestamp = ts };
+                var rest = ts != null ? line[m.Length..] : line;
+                var (level, message) = SplitLevel(rest);
+                next.Level = level;
+                next.Append(message, newLine: false);
+            }
+            if (pending != null && Write()) yield return Emit();
+            pending = next;
+        }
+        if (pending != null) Write();
+        if (writer.Count > 0) yield return Emit();
+        counters.Save(fileStats);
+        entry?.Complete(fileStats, [.. pools.Select(p => (IReadOnlyList<string>?)p?.Values)]);
     }
 
     private static bool LooksBinary(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var buffer = new byte[4096];
-        var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
-        if (read >= 2 && ((buffer[0] == 0xFF && buffer[1] == 0xFE) || (buffer[0] == 0xFE && buffer[1] == 0xFF))) return false;
-        return Array.IndexOf(buffer, (byte)0, 0, read) >= 0;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+        var buffer = ArrayPool<byte>.Shared.Rent(4096);
+        try
+        {
+            var read = stream.ReadAtLeast(buffer.AsSpan(0, 4096), 4096, throwOnEndOfStream: false);
+            if (read >= 2 && ((buffer[0] == 0xFF && buffer[1] == 0xFE) || (buffer[0] == 0xFE && buffer[1] == 0xFF))) return false;
+            return buffer.AsSpan(0, read).Contains((byte)0);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static bool LooksLikeContinuation(string line) =>
@@ -192,18 +275,41 @@ internal static class LogSource
 
     private static DateTime? ParseTimestamp(Match m)
     {
-        var time = m.Groups["time"].Value;
-        var text = new StringBuilder(m.Groups["date"].Value.Replace('/', '-')).Append('T').Append(time);
-        if (time.Length == 5) text.Append(":00");
-        var frac = m.Groups["frac"].Value;
-        if (frac.Length > 0) text.Append('.').Append(frac.Length > 7 ? frac[..7] : frac);
-        var off = m.Groups["off"].Value;
-        if (off.Length == 0 || off is "Z" or "z") text.Append('Z');
-        else if (off.Length == 3) text.Append(off).Append(":00");
-        else if (off.Length == 5) text.Append(off, 0, 3).Append(':').Append(off, 3, 2);
-        else text.Append(off);
-        return DateTimeOffset.TryParse(text.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto) ? dto.UtcDateTime : null;
+        var date = m.Groups["date"].ValueSpan;
+        var time = m.Groups["time"].ValueSpan;
+        if (!TryInt(date[..4], out var year) || !TryInt(date.Slice(5, 2), out var month) || !TryInt(date.Slice(8, 2), out var day) ||
+            !TryInt(time[..2], out var hour) || !TryInt(time.Slice(3, 2), out var minute))
+            return null;
+        var second = 0;
+        if (time.Length == 8 && !TryInt(time.Slice(6, 2), out second)) return null;
+        if (year < 1 || month is < 1 or > 12 || day < 1 || day > DateTime.DaysInMonth(year, month) || hour > 23 || minute > 59 || second > 59)
+            return null;
+
+        long fraction = 0;
+        var frac = m.Groups["frac"].ValueSpan;
+        if (frac.Length > 7) frac = frac[..7];
+        foreach (var c in frac) fraction = fraction * 10 + (c - '0');
+        for (var i = frac.Length; i < 7; i++) fraction *= 10;
+
+        var offset = TimeSpan.Zero;
+        var off = m.Groups["off"].ValueSpan;
+        if (off.Length > 1)
+        {
+            if (!TryInt(off.Slice(1, 2), out var offHours)) return null;
+            var offMinutes = 0;
+            var minutes = off.Length switch { 5 => off.Slice(3, 2), 6 => off.Slice(4, 2), _ => default };
+            if (off.Length is 5 or 6 && !TryInt(minutes, out offMinutes)) return null;
+            if (offHours * 60 + offMinutes > 14 * 60 || offMinutes > 59) return null;
+            offset = new TimeSpan(offHours, offMinutes, 0);
+            if (off[0] == '-') offset = -offset;
+        }
+
+        var ticks = new DateTime(year, month, day, hour, minute, second).Ticks + fraction - offset.Ticks;
+        return ticks is >= 0 and <= 3155378975999999999 ? new DateTime(ticks, DateTimeKind.Utc) : null;
     }
+
+    private static bool TryInt(ReadOnlySpan<char> digits, out int value) =>
+        int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out value);
 
     /// <summary>Parses a timestamp string from a JSON field (ISO 8601 or anything DateTimeOffset accepts).</summary>
     private static DateTime? ParseTimestamp(string text)

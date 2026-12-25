@@ -13,6 +13,7 @@ using Xunit;
 
 namespace BabyKusto.Tests.Cli;
 
+[Collection("AgentKqlHome")]
 public sealed class LogSourceTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("agent-kql-logs-").FullName;
@@ -74,11 +75,66 @@ public sealed class LogSourceTests : IDisposable
         if (level.Length > 0) row[4].Should().Be("x");
     }
 
-    [Fact]
-    public void TextLog_ConvertsOffsetsToUtc()
+    [Theory]
+    [InlineData("2026-12-23T10:00:00+02:00 info x", "2026-12-23T08:00:00.0000000Z")]
+    [InlineData("2026-12-23 10:00 info x", "2026-12-23T10:00:00.0000000Z")]
+    [InlineData("2026/12/23 10:00:00 info x", "2026-12-23T10:00:00.0000000Z")]
+    [InlineData("2026-12-23T10:00:00+05 info x", "2026-12-23T05:00:00.0000000Z")]
+    [InlineData("2026-12-23T10:00:00+0530 info x", "2026-12-23T04:30:00.0000000Z")]
+    [InlineData("2026-12-23T10:00:00-05:30 info x", "2026-12-23T15:30:00.0000000Z")]
+    [InlineData("2026-12-23T23:30:00-01:00 info x", "2026-12-24T00:30:00.0000000Z")]
+    [InlineData("2026-12-23T10:00:00.123456789z info x", "2026-12-23T10:00:00.1234567Z")]
+    [InlineData("[2026-12-23 10:00:00,5] info x", "2026-12-23T10:00:00.5000000Z")]
+    [InlineData("2026-02-30 10:00:00 info x", null)]
+    [InlineData("2026-12-23 24:00:00 info x", null)]
+    [InlineData("2026-12-23T10:00:00+14:30 info x", null)]
+    public void TextLog_ParsesTimestampsToUtc(string line, string? expected)
     {
-        var row = Rows(Log(Write("l.log", "2026-12-23T10:00:00+02:00 info x\n"))).Single();
-        row[2].Should().Be(new DateTime(2026, 12, 23, 8, 0, 0, DateTimeKind.Utc));
+        var row = Rows(Log(Write("l.log", line + "\n"))).Single();
+        row[2].Should().Be(expected == null ? null : DateTime.Parse(expected, null, System.Globalization.DateTimeStyles.RoundtripKind));
+        if (row[2] is DateTime t) t.Kind.Should().Be(DateTimeKind.Utc);
+    }
+
+    [Fact]
+    public void LargeLogs_AreCachedPerFile_WithTheSameRowsAndWarnings()
+    {
+        var previous = Environment.GetEnvironmentVariable("AGENT_KQL_HOME");
+        Environment.SetEnvironmentVariable("AGENT_KQL_HOME", Path.Combine(_dir, "home"));
+        try
+        {
+            var big = new StringBuilder();
+            for (var i = 0; i < 30_000; i++)
+            {
+                big.Append(i % 100 == 0 ? "no timestamp here\n" : $"2026-12-23T10:{i / 600 % 60:00}:{i % 60:00}.{i % 1000:000}Z ERROR request {i} failed for user-{i % 37}\n");
+                if (i % 500 == 0) big.Append("   at Some.Frame()\n");
+                if (i % 1000 == 0) big.Append("{\"@t\":\"2026-12-23T11:00:00Z\",\"@l\":\"Warning\",\"@mt\":\"slow {Ms}\",\"Ms\":" + i + ",\"Nested\":{\"a\":[1,\"\u00e9\\\"x\",null]}}\n");
+            }
+            Write("a.log", big.ToString());
+            Write("b.log", "2026-12-23 09:00:00 INFO small file\n");
+            new FileInfo(Path.Combine(_dir, "a.log")).Length.Should().BeGreaterThan(FileCache.MinFileBytes);
+
+            var cold = Log(Path.Combine(_dir, "*.log"));
+            var first = Rows(cold);
+            cold.Stats.Metadata.Should().NotContainKey("readFromCache");
+
+            var warm = Log(Path.Combine(_dir, "*.log"));
+            var second = Rows(warm);
+            static object?[][] Comparable(object?[][] rows) => [.. rows.Select(r => r.Select(v => v is JsonNode n ? n.ToJsonString() : v).ToArray())];
+            Comparable(second).Should().BeEquivalentTo(Comparable(first), o => o.WithStrictOrdering());
+            warm.Stats.Metadata["entriesWithoutTimestamp"].Should().Be(cold.Stats.Metadata["entriesWithoutTimestamp"]);
+            warm.Stats.Warnings.Should().Equal(cold.Stats.Warnings);
+            Directory.GetFiles(Path.Combine(_dir, "home", "cache"), "*.akc").Should().ContainSingle("only the large file is cached");
+            ((JsonNode)second.First(r => r[6] != null)[6]!)["Ms"]!.GetValue<long>().Should().Be(0);
+
+            var abandoned = Log(Path.Combine(_dir, "a.log"));
+            abandoned.Rows().Take(3).Should().HaveCount(3);
+            File.AppendAllText(Path.Combine(_dir, "a.log"), "2026-12-24 00:00:00 INFO appended\n");
+            Rows(Log(Path.Combine(_dir, "*.log"))).Should().HaveCount(first.Length + 1);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AGENT_KQL_HOME", previous);
+        }
     }
 
     [Fact]
