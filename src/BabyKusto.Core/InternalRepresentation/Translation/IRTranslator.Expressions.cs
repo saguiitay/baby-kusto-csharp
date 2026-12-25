@@ -292,6 +292,16 @@ namespace BabyKusto.Core.InternalRepresentation
             }
 
             var functionSymbol = (FunctionSymbol)signature.Symbol;
+            if (functionSymbol == Kusto.Language.Functions.Case)
+            {
+                var types = new TypeSymbol[irArguments.Length];
+                for (int i = 0; i < types.Length; i++)
+                    types[i] = i % 2 == 0 && i < types.Length - 1 ? ScalarTypes.Bool : node.ResultType;
+                var overload = new ScalarOverloadInfo(new CaseFunctionImpl(), node.ResultType, types);
+                ApplyTypeCoercions(irArguments, overload);
+                return new IRBuiltInScalarFunctionCallNode(signature, overload, parameters, IRListNode.From(irArguments), node.ResultType);
+            }
+
             if (functionSymbol == Kusto.Language.Functions.PackAll)
             {
                 return TranslatePackAll(node, signature, parameters, irArguments);

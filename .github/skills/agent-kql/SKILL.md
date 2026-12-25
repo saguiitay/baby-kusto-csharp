@@ -26,4 +26,4 @@ Use `schema` only for unknown columns (MCP `kql_profile` with `schemaOnly=true`)
 - CSV/TSV/JSON/JSONL: first 1000 records infer types. Missing strings `""`, numbers null. Case-insensitive: `=~`, `!~`. Nested: `mv-expand item=items | extend price=todouble(item.unitPrice)`.
 - `Processes`, `Perf` auto-bind. `perf?seconds=N`: max-min cpuSeconds by pid. `files:<workspace-dir>` metadata; `eventlog:<name>?hours=N`.
 
-Check `warnings` and `inputs` for limits. Partial/error isn't zero. Fix only the indicated `near`/`at`; errors include schemas. Use `iff` not `case`, exact `dcount`, `countif`, `sumif`, `bin`, `extract`, `tolower`, `round`. Bracket keywords like `['count']`. Full subset: `describe`.
+Check `warnings` and `inputs` for limits. Partial/error isn't zero. Review `suggestedQuery` before retrying; otherwise fix `near`/`at` using the schemas. Use `case`, `iff`, exact `dcount`/`count_distinct`, `countif`, `sumif`, `bin`, `extract`, `tolower`, `round`. Bracket keywords like `['count']`. Full subset: `describe`.

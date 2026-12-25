@@ -8,6 +8,12 @@ using Kusto.Language.Symbols;
 
 namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
 {
+    internal sealed class DCountAggregateBoolImpl : IAggregateImpl
+    {
+        public ScalarResult Invoke(ITableChunk chunk, ColumnarResult[] arguments) =>
+            new(ScalarTypes.Long, DCountHelper.Compute((Column<bool?>)arguments[0].Column));
+    }
+
     internal class DCountAggregateIntImpl : IAggregateImpl
     {
         public ScalarResult Invoke(ITableChunk chunk, ColumnarResult[] arguments)

@@ -14,6 +14,39 @@ namespace KustoExecutionEngine.Core.Tests
     public class AgentFeatureTests
     {
         [Fact]
+        public void Case_FirstTrueWinsAndNullFallsThrough()
+        {
+            Test(@"
+datatable(n:long) [5, 2, long(null)]
+| project bucket=case(n >= 4, 'high', n >= 1, 'low', 'unknown'), v=case(n > 3, n, 0)
+", @"
+bucket:string; v:long
+------------------
+high; 5
+low; 0
+unknown; 0
+");
+            Test("print v=case(false, 1, bool(null), 2, 3)", @"
+v:long
+------------------
+3
+");
+        }
+
+        [Fact]
+        public void CountDistinct_IgnoresNullsAndDuplicates()
+        {
+            Test(@"
+datatable(n:long,b:bool) [1,true, 1,true, 2,false, long(null),bool(null)]
+| summarize numbers=count_distinct(n), booleans=count_distinct(b)
+", @"
+numbers:long; booleans:long
+------------------
+2; 2
+");
+        }
+
+        [Fact]
         public void CaseInsensitiveEquality_MatchesOnlyWholeStrings()
         {
             Test(@"

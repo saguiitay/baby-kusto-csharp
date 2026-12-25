@@ -25,7 +25,7 @@ namespace BabyKusto.Core
             "=~", "!~", "in", "in~", "!in", "!in~", "has_any", "has_all", "between", "!between",
         };
 
-        public static IReadOnlyList<string> ScalarFunctions => BuiltInScalarFunctions.Names.Append("pack_all").Distinct().OrderBy(n => n).ToArray();
+        public static IReadOnlyList<string> ScalarFunctions => BuiltInScalarFunctions.Names.Append("pack_all").Append("case").Distinct().OrderBy(n => n).ToArray();
 
         public static IReadOnlyList<string> AggregateFunctions => BuiltInAggregates.Names.Distinct().OrderBy(n => n).ToArray();
 

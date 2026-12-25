@@ -122,7 +122,7 @@ internal sealed class McpServer
         [
             Tool("kql_query",
                 $"Run a KQL query over local data and return JSON rows. Processes and Perf bind automatically when referenced ({auto}); session tables (kql_load) bind by name; bind anything else via 'tables'.\nSources:\n{sources}\n" +
-                "\nGit rows are file changes: use dcount(commit). Build diagnostics are deduplicated. Log levels are normalized; stack traces join the entry. See kql_tables for full source semantics. BabyKusto supports a KQL subset; use iff instead of case. dcount is exact. Bracket keywords like ['count']. Errors include schemas and failing constructs.",
+                "\nGit rows are file changes: use dcount(commit). Build diagnostics are deduplicated. Log levels are normalized; stack traces join the entry. See kql_tables for full source semantics. BabyKusto supports case, iff and exact dcount/count_distinct. Bracket keywords like ['count']. Check suggestedQuery before retrying.",
                 new JsonObject
                 {
                     ["query"] = new JsonObject { ["type"] = "string", ["description"] = "A tabular KQL query, or several separated by ';' (a batch, returned as 'results' in order; let statements are shared)." },

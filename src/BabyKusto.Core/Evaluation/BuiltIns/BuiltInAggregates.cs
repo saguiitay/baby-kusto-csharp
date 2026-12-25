@@ -23,6 +23,7 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
             aggregates.Add(
                 Aggregates.DCount,
                 new AggregateInfo(
+                    new AggregateOverloadInfo(new DCountAggregateBoolImpl(), ScalarTypes.Long, ScalarTypes.Bool),
                     new AggregateOverloadInfo(new DCountAggregateIntImpl(), ScalarTypes.Long, ScalarTypes.Int),
                     new AggregateOverloadInfo(new DCountAggregateLongImpl(), ScalarTypes.Long, ScalarTypes.Long),
                     new AggregateOverloadInfo(new DCountAggregateDoubleImpl(), ScalarTypes.Long, ScalarTypes.Real),
@@ -38,6 +39,8 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     new AggregateOverloadInfo(new DCountIfAggregateDateTimeImpl(), ScalarTypes.Long, ScalarTypes.DateTime, ScalarTypes.Bool),
                     new AggregateOverloadInfo(new DCountIfAggregateTimeSpanImpl(), ScalarTypes.Long, ScalarTypes.TimeSpan, ScalarTypes.Bool),
                     new AggregateOverloadInfo(new DCountIfAggregateStringImpl(), ScalarTypes.Long, ScalarTypes.String, ScalarTypes.Bool)));
+
+            aggregates.Add(Aggregates.CountDistinct, aggregates[Aggregates.DCount]);
 
             // dcount is exact, so the optional accuracy argument is accepted and ignored.
             AddAccuracyOverloads(Aggregates.DCount);
