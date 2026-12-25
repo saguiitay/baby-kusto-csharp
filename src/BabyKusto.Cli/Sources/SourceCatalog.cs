@@ -53,12 +53,12 @@ internal static class SourceCatalog
         new("snapshot:<file.json>", "A saved snapshot (columns/rows/metadata).", null),
     ];
 
-    public static SourceTable Open(SourceSpec spec, string name, Limits limits, CancellationToken ct) => spec.Kind switch
+    public static SourceTable Open(SourceSpec spec, string name, Limits limits, CancellationToken ct, SchemaPreview? preview = null) => spec.Kind switch
     {
         "processes" or "perf" or "files" => LocalSources.Open(spec, name, limits.MaxInputRows, ct),
-        "csv" or "tsv" or "jsonl" => TabularSource.Open(spec, name, limits.MaxInputRows, limits.MaxInputBytes),
+        "csv" or "tsv" or "jsonl" => TabularSource.Open(spec, name, limits.MaxInputRows, limits.MaxInputBytes, preview),
         "json" when Snapshots.LooksLikeSnapshot(Path.GetFullPath(spec.Path)) => Snapshots.Open(name, spec.Path, limits.MaxInputRows),
-        "json" => TabularSource.Open(spec, name, limits.MaxInputRows, limits.MaxInputBytes),
+        "json" => TabularSource.Open(spec, name, limits.MaxInputRows, limits.MaxInputBytes, preview),
         "snapshot" => Snapshots.Open(name, spec.Path, limits.MaxInputRows),
         "log" => LogSource.Open(spec, name, limits.MaxInputRows, limits.MaxInputBytes, ct),
         "build" => BuildLogSource.Open(spec, name, limits.MaxInputRows, limits.MaxInputBytes, ct),

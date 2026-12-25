@@ -230,6 +230,24 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Schema_SamplesDuringInferenceWithoutScanningRemainingRecords()
+    {
+        var csv = Write("quoted.csv", "a,b\n\"x,y\",1\nz,2\nw,3\n");
+        var data = Write("nested.jsonl", "{\"items\":[{\"qty\":4},{\"qty\":8}]}\n" +
+            string.Concat(Enumerable.Repeat("{\"active\":true}\n", 999)) + "{\"bad\":");
+        var request = new WorkerRequest { Op = "schema", SampleRows = 2, Bindings = [new Binding("C", csv), new Binding("J", data)] };
+        var result = await Worker.RespondAsync(request, default);
+        result.ExitCode.Should().Be(0);
+        var json = JsonNode.Parse(result.Stdout)!;
+        json["C"]!["sample"]!.AsArray().Count.Should().Be(2);
+        json["C"]!["sample"]![0]![0]!.GetValue<string>().Should().Be("x,y");
+        json["J"]!["nested"]!["items[].qty"]!.GetValue<string>().Should().Be("number");
+        json["J"]!["sample"]![0]![0]![0]!["qty"]!.GetValue<int>().Should().Be(4);
+        json["J"]!["sample"]![0]![1].Should().BeNull();
+        json["J"]!["sampleTruncated"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Schema_ReturnsOnlyBoundColumnNamesAndTypesWithoutScanningPastSample()
     {
         var csv = Write("columns.csv", "status\n200\n");

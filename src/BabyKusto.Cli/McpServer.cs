@@ -137,6 +137,7 @@ internal sealed class McpServer
                 {
                     ["source"] = new JsonObject { ["type"] = "string", ["description"] = "A source such as 'log:app.log' or 'export.csv', or a session table name." },
                     ["schemaOnly"] = new JsonObject { ["type"] = "boolean" },
+                    ["sampleRows"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 3, ["description"] = "Lightweight CSV/JSON schema with example rows and nested paths instead of full statistics." },
                     ["timeoutSeconds"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 600 },
                 }, ["source"]),
             Tool("kql_load",
@@ -192,7 +193,8 @@ internal sealed class McpServer
                     request = new WorkerRequest { Query = Str(args, "query"), Bindings = Bindings(args), MaxRows = args["maxRows"]?.GetValue<int>() ?? 200 };
                     break;
                 case "kql_profile":
-                    request = new WorkerRequest { Op = args["schemaOnly"]?.GetValue<bool>() == true ? "schema" : "profile", Bindings = [new Binding("T", Str(args, "source"))] };
+                    var sampleRows = args["sampleRows"]?.GetValue<int>() ?? 0;
+                    request = new WorkerRequest { Op = sampleRows != 0 || args["schemaOnly"]?.GetValue<bool>() == true ? "schema" : "profile", SampleRows = sampleRows, Bindings = [new Binding("T", Str(args, "source"))] };
                     break;
                 case "kql_load":
                     request = new WorkerRequest { Op = "load", Bindings = Bindings(args) };

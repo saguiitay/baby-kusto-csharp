@@ -30,7 +30,7 @@ internal static partial class TabularSource
 
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = 64 };
 
-    public static SourceTable Open(SourceSpec spec, string name, long maxRows, long maxBytes)
+    public static SourceTable Open(SourceSpec spec, string name, long maxRows, long maxBytes, SchemaPreview? preview = null)
     {
         spec.RejectUnknownOptions();
         var path = Path.GetFullPath(spec.Path);
@@ -54,6 +54,7 @@ internal static partial class TabularSource
             while (sampled < SampleSize && csv.Read(out var malformed))
             {
                 if (malformed || csv.FieldCount != fields.Count) continue;
+                if (preview is { HasRoom: true }) preview.AddCsv(csv);
                 for (int i = 0; i < candidates.Length; i++) candidates[i].Observe(csv[i]);
                 sampled++;
             }
@@ -86,6 +87,7 @@ internal static partial class TabularSource
                     }
                     types[key] = InferJsonType(previous, value);
                 }
+                if (preview is { HasRoom: true }) preview.AddJson(record, fields);
                 if (++sampled == SampleSize) break;
             }
             columns = fields.Select(f => new ColumnDef(UniqueIdentifier(f, used), types[f] ?? "string")).ToArray();

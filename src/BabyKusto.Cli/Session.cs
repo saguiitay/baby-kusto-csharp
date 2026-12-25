@@ -47,11 +47,11 @@ internal sealed class Session
 
     public bool TryGet(string table, out SessionTable entry) => _tables.TryGetValue(table, out entry!);
 
-    public SourceTable OpenTable(string name, Limits limits, CancellationToken ct)
+    public SourceTable OpenTable(string name, Limits limits, CancellationToken ct, SchemaPreview? preview = null)
     {
         var entry = _tables[name];
         if (entry.Kind == "snapshot") return Snapshots.Open(name, Path.Combine(Directory, entry.File!), limits.MaxInputRows);
-        return SourceCatalog.Open(SourceSpec.Parse(entry.Source), name, limits, ct);
+        return SourceCatalog.Open(SourceSpec.Parse(entry.Source), name, limits, ct, preview);
     }
 
     /// <summary>Materializes or references a source under a table name, replacing any previous table.</summary>

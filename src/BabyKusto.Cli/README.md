@@ -34,6 +34,7 @@ It exposes six tools: `kql_query`, `kql_profile`, `kql_recipe`, `kql_load`, `kql
 ```sh
 agent-kql recipes [name]                                 # list all analyses or inspect just one
 agent-kql schema R=requests.csv D=deploys.json           # names and types only; MCP: kql_profile with schemaOnly=true
+agent-kql schema --sample 2 orders.json                  # include examples and nested paths; MCP: kql_profile with sampleRows=2
 agent-kql recipe log-errors path=logs\*.log --full       # include the KQL it used
 agent-kql recipe git-history repo=. branch=main since=2026-01-01 top=5  # non-merge totals, authors, files and additions
 agent-kql profile export.json                            # columns, nulls, distinct values, top values, JSON keys, sample rows
@@ -50,6 +51,8 @@ agent-kql describe                                       # sources, schemas, com
 - **Output:** results print to stdout as `{columns, rows, inputs, warnings}`. A truncated result includes `truncated: true`. Errors print to stderr as JSON with exit code 2. A query error includes the analyzer's diagnostics and the bound table schemas.
 
 For an unambiguous typo, case mismatch or common function alias, error JSON may include `suggestedQuery`. The replacement passes Kusto analysis but has not been executed. Check the intended column and semantics before retrying with the original bindings.
+
+`schema --sample 1..3` reuses CSV/TSV/JSON/JSONL inference, not a full profile. Samples are in column order (CSV fields are raw strings). Nested paths describe only sampled values. Arrays show one element, objects up to eight keys, strings up to 80 characters; `sampleTruncated` marks clipping. Fixed-schema sources return columns without collecting live data. Omit `--sample` to keep values private.
 
 ### Answer related questions in one call
 

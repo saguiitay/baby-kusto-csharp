@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BabyKusto.Cli.Sources;
 using BabyKusto.Core;
 using BabyKusto.Core.Evaluation;
@@ -23,6 +24,7 @@ internal sealed class WorkerRequest
     public int MaxCellChars { get; set; } = 2000;
     public string? Recipe { get; set; }
     public bool Compact { get; set; }
+    public int SampleRows { get; set; }
 }
 
 /// <summary>A failure reported to the caller as structured JSON.</summary>
@@ -43,6 +45,8 @@ internal static class Worker
     public static async Task<object> ExecuteAsync(WorkerRequest request, CancellationToken ct)
     {
         if (request.MaxRows is < 1 or > 10_000) throw new ArgumentException("maxRows must be between 1 and 10000.");
+        if (request.SampleRows is < 0 or > 3 || (request.SampleRows != 0 && request.Op != "schema"))
+            throw new ArgumentException("Use --sample 1 to 3 with schema only.");
         if (request.MaxCellChars is < 20 or > 100_000) throw new ArgumentException("maxCellChars must be between 20 and 100000.");
         var limits = Limits.Default with { MaxOutputRows = request.MaxRows, MaxCellChars = request.MaxCellChars };
         var session = Session.Open(request.Session);
@@ -52,7 +56,7 @@ internal static class Worker
         return request.Op switch
         {
             "query" => Query(request, session, limits, ct),
-            "schema" when request.Bindings.Count > 0 => Schemas(OpenBindings(request, session, limits, ct)),
+            "schema" when request.Bindings.Count > 0 => Schema(request, session, limits, ct),
             "profile" => Profile(request, session, limits, ct),
             "load" => await Load(request, session, limits, ct),
             _ => throw new ArgumentException($"Unknown worker op '{request.Op}'.")
@@ -62,13 +66,23 @@ internal static class Worker
     private static Dictionary<string, string[]> Schemas(Dictionary<string, SourceTable> tables) =>
         tables.Values.ToDictionary(t => t.Name, t => t.Columns.Select(c => c.ToString()).ToArray());
 
-    private static Dictionary<string, SourceTable> OpenBindings(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
+    private static object Schema(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
+    {
+        if (request.SampleRows == 0) return Schemas(OpenBindings(request, session, limits, ct));
+        var samples = new JsonObject();
+        OpenBindings(request, session, limits, ct, samples);
+        return samples;
+    }
+
+    private static Dictionary<string, SourceTable> OpenBindings(WorkerRequest request, Session session, Limits limits, CancellationToken ct, JsonObject? samples = null)
     {
         var tables = new Dictionary<string, SourceTable>(StringComparer.Ordinal);
         foreach (var b in request.Bindings)
         {
             if (tables.ContainsKey(b.Name)) throw new ArgumentException($"Table {b.Name} is bound twice.");
-            tables[b.Name] = session.TryGet(b.Source, out _) ? session.OpenTable(b.Source, limits, ct).Rename(b.Name) : SourceCatalog.Open(SourceSpec.Parse(b.Source), b.Name, limits, ct);
+            var preview = samples == null ? null : new SchemaPreview(request.SampleRows, Math.Min(80, request.MaxCellChars));
+            tables[b.Name] = session.TryGet(b.Source, out _) ? session.OpenTable(b.Source, limits, ct, preview).Rename(b.Name) : SourceCatalog.Open(SourceSpec.Parse(b.Source), b.Name, limits, ct, preview);
+            if (samples != null && preview != null) samples[b.Name] = preview.Result(tables[b.Name].Columns);
         }
         return tables;
     }

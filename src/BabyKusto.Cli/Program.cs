@@ -101,6 +101,7 @@ static async Task<int> Run(WorkerRequest request, CliOptions options, Cancellati
 {
     request.Session = options.Session;
     request.Compact = options.Compact;
+    request.SampleRows = options.SampleRows;
     if (options.MaxRows is { } maxRows) request.MaxRows = maxRows;
     if (options.MaxCellChars is { } maxCell) request.MaxCellChars = maxCell;
     var result = await WorkerClient.RunInProcessAsync(request, options.TimeoutSeconds, ct);
@@ -165,6 +166,7 @@ static (string[] Positional, CliOptions Options) ParseOptions(string[] args)
         switch (args[i - 1])
         {
             case "--max-rows": options = options with { MaxRows = Int(1, 10_000) }; break;
+            case "--sample": options = options with { SampleRows = Int(1, 3) }; break;
             case "--max-cell": options = options with { MaxCellChars = Int(20, 100_000) }; break;
             case "--timeout": options = options with { TimeoutSeconds = Int(1, WorkerClient.MaxTimeoutSeconds) }; break;
             case "--session": options = options with { Session = value }; break;
@@ -184,7 +186,7 @@ static object Describe() => new
         "run <KQL> [Table=source ...]",
         "query <query.kql> [Table=source ...]",
         "profile <source | Table=source | session-table>",
-        "schema <source | session-table | Table=source ...>   (column names and types only)",
+        "schema <source | session-table | Table=source ...> [--sample 1..3]   (types; optional file samples and nested JSON paths)",
         "recipes [name]",
         "recipe <name> [param=value ...]",
         "load Table=source [...]   (session tables; live sources are captured once)",
@@ -233,4 +235,4 @@ static void PrintSnapshot(string path)
     Write(new { snapshot = path, columns = x.GetProperty("columns"), rowCount = x.GetProperty("rows").GetArrayLength(), metadata = x.TryGetProperty("metadata", out var m) ? m : (JsonElement?)null });
 }
 
-internal sealed record CliOptions(int? MaxRows = null, int? MaxCellChars = null, int TimeoutSeconds = WorkerClient.DefaultTimeoutSeconds, string? Session = null, bool Compact = true);
+internal sealed record CliOptions(int? MaxRows = null, int? MaxCellChars = null, int TimeoutSeconds = WorkerClient.DefaultTimeoutSeconds, string? Session = null, bool Compact = true, int SampleRows = 0);
