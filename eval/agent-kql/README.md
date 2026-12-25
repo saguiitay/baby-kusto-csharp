@@ -12,15 +12,16 @@ Each scenario has generated data with a known answer key, and traps that catch c
 | `requests-csv` | 1.5M-row, 97 MB CSV | dropped rows with an empty status; a rare endpoint with a high error rate |
 | `orders-json` | 32 MB nested JSON export | inconsistent status casing; items with no price |
 | `git-history` | generated repo with merges and a binary file | one author under two emails; merge commits |
+| `service-triage` | 400k-row CSV, deploy JSON and a 160k-entry text log | 9 questions across sources; a bad deploy; `error` in INFO lines; mixed-case service names |
 
 ## Run
 
 ```powershell
-dotnet build src\BabyKusto.Cli -c Release
+dotnet publish src\BabyKusto.Cli -c Release -r win-x64 -o src\BabyKusto.Cli\bin\publish   # precompiled; prompts use it
 node eval\agent-kql\generate.mjs              # data, prompts and key in %TEMP%\akql-eval
 ```
 
-Give each agent `%TEMP%\akql-eval\prompts\<scenario>.<variant>.md` as its task. The prompt names the answer file, and agents must not read the `key` folder. Record each agent's wall time in `timings.json` (`{"<scenario>.<variant>": {"seconds": n}}`), then grade:
+Give each agent `%TEMP%\akql-eval\prompts\<scenario>.<variant>.md` as its task. The prompt names the answer file, and agents must not read the `key` folder. Record each agent's wall time, and optionally its tokens and cost, in `timings.json` (`{"<scenario>.<variant>": {"seconds": n, "inputTokens": n, "outputTokens": n, "cost": n}}`), then grade. To compare models, generate one root per model (`generate.mjs <root>`) and point each batch of agents at its root:
 
 ```powershell
 node eval\agent-kql\grade.mjs $env:TEMP\akql-eval $env:TEMP\akql-eval\timings.json
@@ -73,3 +74,30 @@ Between runs, the engine gained the missing functions and operators, errors star
   - The original log level (FATAL vs CRITICAL) isn't visible.
   - Agents ran `run` before `load` had finished.
 - **Interpretation:** on single questions over moderate data, a capable agent with a shell is as accurate and somewhat faster. The tool's per-call overhead (worker process, reading the skill) costs more than it saves at this scale. The tool won only where one query replaced parsing a structured format (flaky-tests).
+
+## Results, 2026-12-25: cheap vs high-capability models, with tokens and cost
+
+The tool was made lighter between runs:
+- Queries run in-process instead of a child worker.
+- Builds are precompiled (ReadyToRun).
+- KQL batches (`q1; q2`) answer several questions in one call.
+- The skill shrank from 8.2 KB to 4.9 KB.
+
+A small query now takes about 0.35 s, down from about 1 s. The new multi-question `service-triage` scenario was added. Each model ran all 7 scenarios in both variants. Tokens and cost come from the agent runner's usage log; cost is in its billing unit (AIU).
+
+| Model | Variant | Correct | Time | Input tokens | Output tokens | Cost |
+|---|---|---|---|---|---|---|
+| claude-haiku-4.5 | baseline | 33/39 (85%) | 1101 s | 3.78M | 39.1k | 95.1 |
+| claude-haiku-4.5 | **tool** | **39/39 (100%)** | **825 s** | 3.86M | **22.3k** | **87.0** |
+| claude-opus-5.5 | baseline | 39/39 (100%) | 267 s | 2.20M | 17.0k | 129.6 |
+| claude-opus-5.5 | tool | 39/39 (100%) | 502 s | 2.76M | 16.0k | 148.0 |
+
+- **The cheap model gains accuracy, speed and cost.** Without the tool, Haiku missed 6 answers in 3 scenarios:
+  - incident-logs: counted every line containing "error", not entries at ERROR level.
+  - orders-json: missed the case-variant `Completed` statuses.
+  - build-log: one duplicate warning wasn't removed.
+
+  With the tool it missed none, finished 25% faster, wrote 43% fewer output tokens, and cost 9% less.
+- **Haiku with the tool matched Opus's accuracy at 67% of Opus's baseline cost** (87.0 vs 129.6), but took about 3× as long.
+- **The high-capability model doesn't benefit.** Opus was already perfect with a shell, and was 1.9× slower and 14% more expensive with the tool. Its baseline wins come from writing one streaming script per task. The tool is slowest where a query rescans a large CSV several times (requests-csv: 166 s vs 37 s).
+- **Where the tool won for both models:** flaky-tests and build-log, where the tool's source already handles a messy format (TRX, MSBuild output).
