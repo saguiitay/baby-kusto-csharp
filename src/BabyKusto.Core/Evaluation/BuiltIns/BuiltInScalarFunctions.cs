@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -29,8 +29,17 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     new ScalarOverloadInfo(new IsNullDoubleFunctionImpl(), ScalarTypes.Bool, ScalarTypes.Real),
                     new ScalarOverloadInfo(new IsNullDateTimeFunctionImpl(), ScalarTypes.Bool, ScalarTypes.DateTime),
                     new ScalarOverloadInfo(new IsNullTimeSpanFunctionImpl(), ScalarTypes.Bool, ScalarTypes.TimeSpan),
+                    new ScalarOverloadInfo(new NullCheckFunctionImpl(checkEmpty: false, negate: false), ScalarTypes.Bool, ScalarTypes.Dynamic),
                     new ScalarOverloadInfo(new IsNullStringFunctionImpl(), ScalarTypes.Bool, ScalarTypes.String)));
-            functions.Add(Functions.IsEmpty, new ScalarFunctionInfo(new ScalarOverloadInfo(new IsEmptyFunctionImpl(), ScalarTypes.Bool, ScalarTypes.String)));
+            functions.Add(Functions.IsEmpty, new ScalarFunctionInfo(
+                new ScalarOverloadInfo(new NullCheckFunctionImpl(checkEmpty: true, negate: false), ScalarTypes.Bool, ScalarTypes.Dynamic),
+                new ScalarOverloadInfo(new IsEmptyFunctionImpl(), ScalarTypes.Bool, ScalarTypes.String)));
+            functions.Add(Functions.IsNotNull, AnyTypeFunction(new NullCheckFunctionImpl(checkEmpty: false, negate: true), ScalarTypes.Bool));
+            functions.Add(Functions.IsNotEmpty, AnyTypeFunction(new NullCheckFunctionImpl(checkEmpty: true, negate: true), ScalarTypes.Bool));
+            functions.Add(Functions.GetType, AnyTypeFunction(new GetTypeFunctionImpl(), ScalarTypes.String));
+            functions.Add(Functions.Trim, new ScalarFunctionInfo(new ScalarOverloadInfo(new TrimFunctionImpl(start: true, end: true), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String)));
+            functions.Add(Functions.TrimStart, new ScalarFunctionInfo(new ScalarOverloadInfo(new TrimFunctionImpl(start: true, end: false), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String)));
+            functions.Add(Functions.TrimEnd, new ScalarFunctionInfo(new ScalarOverloadInfo(new TrimFunctionImpl(start: false, end: true), ScalarTypes.String, ScalarTypes.String, ScalarTypes.String)));
 
             functions.Add(
                 Functions.MinOf,
@@ -175,6 +184,17 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
             functions.Add(Functions.GeoDistance2Points, new ScalarFunctionInfo(
                 new ScalarOverloadInfo(new GeoDistance2PointsFunctionImpl(), ScalarTypes.Real, ScalarTypes.Real, ScalarTypes.Real, ScalarTypes.Real, ScalarTypes.Real)));
         }
+
+        // String goes last: overload resolution treats every type as coercible to string.
+        private static readonly ScalarSymbol[] AllTypes =
+        {
+            ScalarTypes.Bool, ScalarTypes.Int, ScalarTypes.Long, ScalarTypes.Real, ScalarTypes.DateTime, ScalarTypes.TimeSpan, ScalarTypes.Dynamic, ScalarTypes.String,
+        };
+
+        private static ScalarFunctionInfo AnyTypeFunction(IScalarFunctionImpl impl, ScalarSymbol returnType) =>
+            new(AllTypes.Select(t => new ScalarOverloadInfo(impl, returnType, t)).ToArray());
+
+        internal static IEnumerable<string> Names => functions.Keys.Select(f => f.Name);
 
         public static ScalarOverloadInfo GetOverload(FunctionSymbol symbol, IRExpressionNode[] arguments, List<Parameter> parameters)
         {

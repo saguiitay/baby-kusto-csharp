@@ -158,6 +158,16 @@ namespace BabyKusto.Core.InternalRepresentation
             return this.DefaultVisit(node, context);
         }
 
+        public override TResult? VisitInExpression(IRInExpressionNode node, TContext context)
+        {
+            return this.DefaultVisit(node, context);
+        }
+
+        public override TResult? VisitBetweenExpression(IRBetweenExpressionNode node, TContext context)
+        {
+            return this.DefaultVisit(node, context);
+        }
+
         public override TResult? VisitToScalarExpressionNode(IRToScalarExpressionNode node, TContext context)
         {
             return this.DefaultVisit(node, context);

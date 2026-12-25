@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -138,6 +138,18 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
             operators.Add(Operators.ContainsCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new ContainsCsOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.NotContains, new ScalarFunctionInfo(new ScalarOverloadInfo(new NotContainsOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.NotContainsCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new NotContainsCsOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.Has, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Term, caseSensitive: false, negate: false), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.HasCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Term, caseSensitive: true, negate: false), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.NotHas, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Term, caseSensitive: false, negate: true), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.NotHasCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Term, caseSensitive: true, negate: true), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.HasPrefix, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Prefix, caseSensitive: false, negate: false), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.HasPrefixCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Prefix, caseSensitive: true, negate: false), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.NotHasPrefix, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Prefix, caseSensitive: false, negate: true), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.NotHasPrefixCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Prefix, caseSensitive: true, negate: true), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.HasSuffix, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Suffix, caseSensitive: false, negate: false), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.HasSuffixCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Suffix, caseSensitive: true, negate: false), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.NotHasSuffix, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Suffix, caseSensitive: false, negate: true), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
+            operators.Add(Operators.NotHasSuffixCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new TermMatchOperatorImpl(TermMatchKind.Suffix, caseSensitive: true, negate: true), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.StartsWith, new ScalarFunctionInfo(new ScalarOverloadInfo(new StartsWithOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.StartsWithCs, new ScalarFunctionInfo(new ScalarOverloadInfo(new StartsWithCsOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
             operators.Add(Operators.NotStartsWith, new ScalarFunctionInfo(new ScalarOverloadInfo(new NotStartsWithOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
@@ -149,6 +161,8 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
 
             operators.Add(Operators.MatchRegex, new ScalarFunctionInfo(new ScalarOverloadInfo(new MatchRegexOperatorImpl(), ScalarTypes.Bool, ScalarTypes.String, ScalarTypes.String)));
         }
+
+        internal static IEnumerable<string> Names => operators.Keys.Select(o => o.Name);
 
         public static ScalarOverloadInfo GetOverload(OperatorSymbol symbol, IRExpressionNode[] arguments, List<Parameter> parameters)
         {

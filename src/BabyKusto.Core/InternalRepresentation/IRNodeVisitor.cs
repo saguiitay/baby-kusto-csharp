@@ -34,6 +34,8 @@ namespace BabyKusto.Core.InternalRepresentation
         public abstract TResult? VisitSummarizeOperator(IRSummarizeOperatorNode node, TContext context);
         public abstract TResult? VisitTakeOperator(IRTakeOperatorNode node, TContext context);
         public abstract TResult? VisitTopOperator(IRTopOperatorNode node, TContext context);
+        public abstract TResult? VisitInExpression(IRInExpressionNode node, TContext context);
+        public abstract TResult? VisitBetweenExpression(IRBetweenExpressionNode node, TContext context);
         public abstract TResult? VisitToScalarExpressionNode(IRToScalarExpressionNode node, TContext context);
         public abstract TResult? VisitUnaryExpression(IRUnaryExpressionNode node, TContext context);
         public abstract TResult? VisitUnionOperator(IRUnionOperatorNode node, TContext context);

@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -39,6 +39,10 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     new AggregateOverloadInfo(new DCountIfAggregateTimeSpanImpl(), ScalarTypes.Long, ScalarTypes.TimeSpan, ScalarTypes.Bool),
                     new AggregateOverloadInfo(new DCountIfAggregateStringImpl(), ScalarTypes.Long, ScalarTypes.String, ScalarTypes.Bool)));
 
+            // dcount is exact, so the optional accuracy argument is accepted and ignored.
+            AddAccuracyOverloads(Aggregates.DCount);
+            AddAccuracyOverloads(Aggregates.DCountIf);
+
             aggregates.Add(
                 Aggregates.SumIf,
                 new AggregateInfo(
@@ -67,7 +71,8 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     new AggregateOverloadInfo(new MinAggregateLongImpl(), ScalarTypes.Long, ScalarTypes.Long),
                     new AggregateOverloadInfo(new MinAggregateDoubleImpl(), ScalarTypes.Real, ScalarTypes.Real),
                     new AggregateOverloadInfo(new MinAggregateDateTimeImpl(), ScalarTypes.DateTime, ScalarTypes.DateTime),
-                    new AggregateOverloadInfo(new MinAggregateTimeSpanImpl(), ScalarTypes.TimeSpan, ScalarTypes.TimeSpan)));
+                    new AggregateOverloadInfo(new MinAggregateTimeSpanImpl(), ScalarTypes.TimeSpan, ScalarTypes.TimeSpan),
+                    new AggregateOverloadInfo(new StringMinMaxAggregateImpl(max: false), ScalarTypes.String, ScalarTypes.String)));
 
             aggregates.Add(
                 Aggregates.Max,
@@ -76,7 +81,8 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     new AggregateOverloadInfo(new MaxAggregateLongImpl(), ScalarTypes.Long, ScalarTypes.Long),
                     new AggregateOverloadInfo(new MaxAggregateDoubleImpl(), ScalarTypes.Real, ScalarTypes.Real),
                     new AggregateOverloadInfo(new MaxAggregateDateTimeImpl(), ScalarTypes.DateTime, ScalarTypes.DateTime),
-                    new AggregateOverloadInfo(new MaxAggregateTimeSpanImpl(), ScalarTypes.TimeSpan, ScalarTypes.TimeSpan)));
+                    new AggregateOverloadInfo(new MaxAggregateTimeSpanImpl(), ScalarTypes.TimeSpan, ScalarTypes.TimeSpan),
+                    new AggregateOverloadInfo(new StringMinMaxAggregateImpl(max: true), ScalarTypes.String, ScalarTypes.String)));
 
             var takeAnyOverloads = new AggregateInfo(
                     new AggregateOverloadInfo(new TakeAnyFunctionImpl(), ScalarTypes.Bool, ScalarTypes.Bool),
@@ -169,6 +175,19 @@ namespace BabyKusto.Core.Evaluation.BuiltIns
                     new AggregateOverloadInfo(new MakeListWithNullsTimeSpanFunctionImpl(), ScalarTypes.Dynamic, ScalarTypes.TimeSpan),
                     new AggregateOverloadInfo(new MakeListWithNullsDateTimeFunctionImpl(), ScalarTypes.Dynamic, ScalarTypes.DateTime),
                     new AggregateOverloadInfo(new MakeListWithNullsStringFunctionImpl(), ScalarTypes.Dynamic, ScalarTypes.String)));
+        }
+
+        internal static IEnumerable<string> Names => aggregates.Keys.Select(a => a.Name);
+
+        private static void AddAccuracyOverloads(FunctionSymbol symbol)
+        {
+            var existing = aggregates[symbol].Overloads;
+            var extra = existing.SelectMany(o => new[] { ScalarTypes.Long, ScalarTypes.Int }.Select(accuracy =>
+                new AggregateOverloadInfo(
+                    new IgnoreTrailingArgumentsAggregateImpl(o.AggregateImpl, o.ParameterTypes.Count),
+                    o.ReturnType,
+                    o.ParameterTypes.Append(accuracy).ToArray())));
+            aggregates[symbol] = new AggregateInfo(existing.Concat(extra).ToArray());
         }
 
         public static AggregateOverloadInfo GetOverload(FunctionSymbol symbol, IRExpressionNode[] arguments, List<Parameter> parameters)

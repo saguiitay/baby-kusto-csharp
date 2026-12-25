@@ -117,20 +117,22 @@ a:dynamic; b:dynamic
         }
 
         [Fact]
-        public void DynamicLiteral_LooseJson_Explodes()
+        public void DynamicLiteral_SingleQuotedJson_Works()
         {
             // Arrange
             string query = @"
-print a=dynamic({'a':1})
+print a=dynamic({'a':1, 'b':['x', ""y'z""]})
+";
+
+            string expected = @"
+a:dynamic
+------------------
+{""a"":1,""b"":[""x"",""y'z""]}
 ";
 
             // Act & Assert
-            var func = () => Test(query, expectedOutput: "whatever");
-
-            // This test exercises a BabyKusto limitation, at least confirm we are consistently failing
-            func.Should().ThrowExactly<InvalidOperationException>().Which.Message.Should().Be("A literal dynamic expression was provided that is valid in Kusto but doesn't conform to the stricter JSON parser used by BabyKusto. Please rewrite the literal expression to be properly formatted JSON (invalid input: \"{'a':1}\")");
+            Test(query, expected);
         }
-
         [Fact]
         public void PathMemberAccess_Scalar()
         {

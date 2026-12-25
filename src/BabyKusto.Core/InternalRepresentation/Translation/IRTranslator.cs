@@ -25,7 +25,10 @@ namespace BabyKusto.Core.InternalRepresentation
 
         protected override IRNode DefaultVisit(SyntaxNode node)
         {
-            throw new NotImplementedException(TypeNameHelper.GetTypeDisplayName(node));
+            var construct = node is QueryOperator
+                ? $"the '{node.GetFirstToken()?.Text}' operator"
+                : $"{node.Kind} syntax";
+            throw UnsupportedKqlException.For(construct, node);
         }
 
         public override IRNode VisitQueryBlock(QueryBlock node)

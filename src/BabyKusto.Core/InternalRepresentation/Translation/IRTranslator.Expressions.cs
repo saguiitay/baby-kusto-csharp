@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BabyKusto.Core.Evaluation.BuiltIns;
+using BabyKusto.Core.Evaluation.BuiltIns.Impl;
 using BabyKusto.Core.Extensions;
 using Kusto.Language.Symbols;
 using Kusto.Language.Syntax;
@@ -62,8 +63,59 @@ namespace BabyKusto.Core.InternalRepresentation
             }
             catch (JsonException)
             {
-                throw new InvalidOperationException($"A literal dynamic expression was provided that is valid in Kusto but doesn't conform to the stricter JSON parser used by BabyKusto. Please rewrite the literal expression to be properly formatted JSON (invalid input: \"{literalValue}\")");
+                try
+                {
+                    return new IRLiteralExpressionNode(JsonNode.Parse(NormalizeKustoJson(literalValue)), node.ResultType);
+                }
+                catch (JsonException)
+                {
+                    throw new InvalidOperationException($"A literal dynamic expression was provided that is valid in Kusto but doesn't conform to the stricter JSON parser used by BabyKusto. Please rewrite the literal expression to be properly formatted JSON (invalid input: \"{literalValue}\")");
+                }
             }
+        }
+
+        /// <summary>Kusto dynamic literals allow single-quoted strings; convert them to JSON double-quoted strings.</summary>
+        private static string NormalizeKustoJson(string text)
+        {
+            var sb = new System.Text.StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (c == '"')
+                {
+                    int end = i + 1;
+                    while (end < text.Length && text[end] != '"')
+                    {
+                        end += text[end] == '\\' ? 2 : 1;
+                    }
+
+                    sb.Append(text, i, Math.Min(end + 1, text.Length) - i);
+                    i = end;
+                }
+                else if (c == '\'')
+                {
+                    sb.Append('"');
+                    for (i++; i < text.Length && text[i] != '\''; i++)
+                    {
+                        if (text[i] == '\\' && i + 1 < text.Length)
+                        {
+                            sb.Append(text[i]).Append(text[++i]);
+                        }
+                        else
+                        {
+                            sb.Append(text[i] == '"' ? "\\\"" : text[i].ToString());
+                        }
+                    }
+
+                    sb.Append('"');
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+
+            return sb.ToString();
         }
 
         public override IRNode VisitPathExpression(PathExpression node)
@@ -143,10 +195,13 @@ namespace BabyKusto.Core.InternalRepresentation
 
             var irArguments = new[] { irLeft, irRight };
             var parameters = signature.GetArgumentParameters(new[] { node.Left, node.Right });
-            var overloadInfo = BuiltInOperators.GetOverload((OperatorSymbol)signature.Symbol, irArguments, parameters);
+            if (!BuiltInOperators.TryGetOverload((OperatorSymbol)signature.Symbol, irArguments, parameters, out var overloadInfo))
+            {
+                throw UnsupportedKqlException.For($"operator '{node.Operator.Text}' on ({DescribeTypes(irArguments)})", node);
+            }
 
-            ApplyTypeCoercions(irArguments, overloadInfo);
-            return new IRBinaryExpressionNode(signature, overloadInfo, irArguments[0], irArguments[1], node.ResultType);
+            ApplyTypeCoercions(irArguments, overloadInfo!);
+            return new IRBinaryExpressionNode(signature, overloadInfo!, irArguments[0], irArguments[1], node.ResultType);
         }
 
         public override IRNode VisitPrefixUnaryExpression(PrefixUnaryExpression node)
@@ -161,10 +216,13 @@ namespace BabyKusto.Core.InternalRepresentation
 
             var irArguments = new[] { irExpression };
             var parameters = signature.GetArgumentParameters(new[] { node.Expression });
-            var overloadInfo = BuiltInOperators.GetOverload((OperatorSymbol)signature.Symbol, irArguments, parameters);
+            if (!BuiltInOperators.TryGetOverload((OperatorSymbol)signature.Symbol, irArguments, parameters, out var overloadInfo))
+            {
+                throw UnsupportedKqlException.For($"operator '{node.Operator.Text}' on ({DescribeTypes(irArguments)})", node);
+            }
 
-            ApplyTypeCoercions(irArguments, overloadInfo);
-            return new IRUnaryExpressionNode(signature, overloadInfo, irExpression, node.ResultType);
+            ApplyTypeCoercions(irArguments, overloadInfo!);
+            return new IRUnaryExpressionNode(signature, overloadInfo!, irExpression, node.ResultType);
         }
 
         public override IRNode VisitFunctionCallExpression(FunctionCallExpression node)
@@ -227,6 +285,11 @@ namespace BabyKusto.Core.InternalRepresentation
             }
 
             var functionSymbol = (FunctionSymbol)signature.Symbol;
+            if (functionSymbol == Kusto.Language.Functions.PackAll)
+            {
+                return TranslatePackAll(node, signature, parameters, irArguments);
+            }
+
             if (BuiltInScalarFunctions.TryGetOverload(functionSymbol, irArguments, parameters, out var functionOverload))
             {
                 Debug.Assert(functionOverload != null);
@@ -247,8 +310,42 @@ namespace BabyKusto.Core.InternalRepresentation
             }
             else
             {
-                throw new InvalidOperationException($"Function {functionSymbol.Name}{SchemaDisplay.GetText(functionSymbol)} is not implemented.");
+                throw UnsupportedKqlException.For($"function {functionSymbol.Name}({DescribeTypes(irArguments)})", node);
             }
+        }
+
+        private static string DescribeTypes(IRExpressionNode[] arguments) =>
+            string.Join(", ", arguments.Select(a => SchemaDisplay.GetText(a.ResultType)));
+
+        private IRNode TranslatePackAll(FunctionCallExpression node, Signature signature, IReadOnlyList<Parameter> parameters, IRExpressionNode[] irArguments)
+        {
+            if (_rowScope == null)
+            {
+                throw UnsupportedKqlException.For("pack_all() outside a row context", node);
+            }
+
+            bool ignoreNullEmpty = false;
+            if (irArguments.Length == 1)
+            {
+                if (irArguments[0] is not IRLiteralExpressionNode { Value: bool ignore })
+                {
+                    throw UnsupportedKqlException.For("pack_all() with a non-literal argument", node);
+                }
+
+                ignoreNullEmpty = ignore;
+            }
+
+            var columns = _rowScope.Columns;
+            var columnArguments = new IRExpressionNode[columns.Count];
+            var columnTypes = new TypeSymbol[columns.Count];
+            for (int i = 0; i < columns.Count; i++)
+            {
+                columnArguments[i] = new IRRowScopeNameReferenceNode(columns[i], columns[i].Type, i);
+                columnTypes[i] = columns[i].Type;
+            }
+
+            var overload = new ScalarOverloadInfo(new PackAllFunctionImpl(columns.Select(c => c.Name).ToArray(), ignoreNullEmpty), ScalarTypes.Dynamic, columnTypes);
+            return new IRBuiltInScalarFunctionCallNode(signature, overload, parameters, IRListNode.From(columnArguments), node.ResultType);
         }
 
         private static void ApplyTypeCoercions(IRExpressionNode[] irArguments, OverloadInfoBase overloadInfo)
