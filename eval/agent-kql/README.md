@@ -54,6 +54,23 @@ Runs one fixed CLI batch per generated scenario with a fresh cache, checks the s
 
 This measures what the tool can answer, not whether an agent writes the right query. Keep the reference queries and answer key out of agent prompts. Compare actual agent calls, retries, tokens and cost separately.
 
+## Results, 2026-12-25 (three variants)
+
+Published CLI `7d288a1`, sandboxed runner `9f92bd0`. One session per model, scenario and variant; 66 complete billing records. The two models ran concurrently, each running its own 33 sessions sequentially. Times sum wall seconds per variant. Cached reads are included in input. Earlier runs used different tasks and execution conditions.
+
+| Model | Variant | Correct | Perfect tasks | Input | Cached reads | Output | AI credits | Seconds | Credits/correct |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Haiku 4.5 | Baseline | 47/50 | 9/11 | 5,445,305 | 5,151,344 | 56,279 | 116.38 | 1,173 | 2.48 |
+| Haiku 4.5 | Required | 41/50 | 8/11 | 9,963,741 | 9,688,764 | 69,557 | 166.01 | 2,011 | 4.05 |
+| Haiku 4.5 | Optional | 42/50 | 6/11 | 6,032,904 | 5,772,441 | 50,664 | 115.59 | 1,538 | 2.75 |
+| Opus 5.5 | Baseline | 50/50 | 11/11 | 3,539,602 | 3,250,031 | 26,385 | 262.54 | 705 | 5.25 |
+| Opus 5.5 | Required | 50/50 | 11/11 | 4,075,933 | 3,826,969 | 24,570 | 250.14 | 765 | 5.00 |
+| Opus 5.5 | Optional | 50/50 | 11/11 | 3,335,047 | 3,085,457 | 28,930 | 244.35 | 683 | 4.89 |
+
+Haiku attempted the CLI in seven optional tasks but executed queries in four. Opus never invoked it voluntarily. Required Haiku sessions for `service-triage` and `ci-regression` hit permission denials before the executable started. The table retains both as assigned. Excluding those tasks from every Haiku variant gives baseline 35/38 (89.77 credits, 902 s), required 32/38 (128.50 credits, 1,422 s), optional 31/38 (96.34 credits, 1,353 s).
+
+Haiku's first query succeeded in 3/9 required sessions that reached the CLI, versus 9/11 for Opus. Haiku issued 113 queries (38 failed, no recipes); Opus issued 40 (9 failed, 3 recipes). Recorded CLI work accounted for 48 s and 29 s respectively. Remaining time includes model, shell, waiting and startup overhead. Haiku's largest accuracy loss was Git history (6/6 baseline, 2/6 required). The audit prompt did not explicitly request a numeric user count; Haiku returned a list in baseline and optional, scored incorrect by the numeric key.
+
 ## Results, 2026-12-23 (agent-kql 0.2.0-preview)
 
 | Scenario | Baseline | Tool |
