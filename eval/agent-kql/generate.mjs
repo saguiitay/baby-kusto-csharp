@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { scenarios } from './scenarios.mjs';
 
 const root = path.resolve(process.argv[2] ?? path.join(os.tmpdir(), 'akql-eval'));
-fs.rmSync(root, { recursive: true, force: true });
+if (fs.existsSync(root) && fs.readdirSync(root).length) throw new Error(`Use an empty evaluation directory: ${root}`);
 for (const d of ['data', 'key', 'out', 'prompts']) fs.mkdirSync(path.join(root, d), { recursive: true });
 
 // ---------- helpers ----------
@@ -562,8 +562,101 @@ function genTriage(dir) {
   };
 }
 
-const generators = { 'service-triage': genTriage, 'incident-logs': genLogs, 'flaky-tests': genTests, 'build-log': genBuild, 'requests-csv': genRequests, 'orders-json': genOrders, 'git-history': genGit };
+const number = value => ({ type: 'number', value });
+
+function genAudit(dir) {
+  const r = rng(913);
+  const file = new Writer(path.join(dir, 'audit.jsonl'));
+  const counts = new Map();
+  let denied = 0;
+  for (let i = 0; i < 120000; i++) {
+    const seconds = i % 7200;
+    const user = `u${r.int(1, 1500)}`;
+    const outcome = r.pick(['allow', 'allow', 'deny', 'DENY']);
+    file.line(JSON.stringify({ ts: isoSec(Date.UTC(2026, 10, 1, 0, 0, seconds)), actor: { user }, outcome }));
+    if (seconds >= 1800 && seconds < 5400 && outcome !== 'allow') {
+      denied++;
+      counts.set(user, (counts.get(user) ?? 0) + 1);
+    }
+  }
+  file.close();
+  return { denied: number(denied), users: number(counts.size), frequent: number([...counts.values()].filter(n => n >= 25).length) };
+}
+
+function genCi(dir) {
+  const r = rng(1729);
+  const averages = ['before', 'after'].map((period, index) => {
+    const file = new Writer(path.join(dir, `${period}.csv`));
+    file.line('job,result,ms');
+    const means = new Map();
+    for (let j = index; j < 60 + index; j++) {
+      let sum = 0, n = 0;
+      for (let i = 0; i < 150; i++) {
+        const ok = r.int(1, 10) !== 1;
+        const ms = ok ? r.int(500, 1500) + index * r.int(-200, 12 * j) : 9000;
+        file.line(`job${j},${ok ? 'pass' : 'fail'},${ms}`);
+        if (ok) { sum += ms; n++; }
+      }
+      means.set(`job${j}`, sum / n);
+    }
+    file.close();
+    return means;
+  });
+  const [before, after] = averages;
+  const ranked = [...before].filter(([job]) => after.has(job))
+    .map(([job, mean]) => ({ job, delta: after.get(job) - mean })).sort((a, b) => b.delta - a.delta);
+  assertMargin('ci regression', ranked, 'delta');
+  return { slowestChange: { type: 'string', value: ranked[0].job }, increaseMs: number(Math.round(ranked[0].delta)),
+    regressions: number(ranked.filter(x => x.delta > 100).length) };
+}
+
+function genPayments(dir) {
+  const r = rng(817);
+  const customers = new Writer(path.join(dir, 'customers.csv'));
+  const events = new Writer(path.join(dir, 'payments.csv'));
+  customers.line('customer,region');
+  events.line('payment,revision,customer,state,cents');
+  const regions = Array.from({ length: 1000 }, (_, id) => {
+    const region = r.pick(['EU', 'US', 'APAC']);
+    customers.line(`${id},${region}`);
+    return region;
+  });
+  let paid = 0, total = 0;
+  const buyers = new Set();
+  for (let id = 0; id < 50000; id++) {
+    const customer = r.int(0, 1050);
+    const versions = Array.from({ length: r.int(1, 4) }, (_, i) =>
+      ({ revision: i + 1, state: r.pick(['paid', 'pending', 'void']), cents: r.int(1, 50000) }));
+    const latest = versions.at(-1);
+    if (regions[customer] === 'EU' && latest.state === 'paid') {
+      paid++; total += latest.cents; buyers.add(customer);
+    }
+    for (const v of r.shuffle(versions)) events.line(`${id},${v.revision},${customer},${v.state},${v.cents}`);
+  }
+  customers.close();
+  events.close();
+  return { paid: number(paid), cents: number(total), buyers: number(buyers.size) };
+}
+
+function genSmall(dir) {
+  const r = rng(193);
+  const file = new Writer(path.join(dir, 'stock.csv'));
+  file.line('sku,warehouse,units,target');
+  let low = 0, needed = 0;
+  for (let i = 0; i < 100; i++) {
+    const warehouse = r.pick(['East', 'West']);
+    const units = r.int(0, 25), target = r.int(5, 20);
+    file.line(`"item,${i}",${warehouse},${units},${target}`);
+    if (warehouse === 'East' && units < target) { low++; needed += target - units; }
+  }
+  file.close();
+  return { low: number(low), needed: number(needed) };
+}
+
+const generators = { 'audit-window': genAudit, 'ci-regression': genCi, 'payment-revisions': genPayments, 'small-stock': genSmall,
+  'service-triage': genTriage, 'incident-logs': genLogs, 'flaky-tests': genTests, 'build-log': genBuild, 'requests-csv': genRequests, 'orders-json': genOrders, 'git-history': genGit };
 const only = process.env.AKQL_EVAL_ONLY?.split(',');
+if (only?.some(id => !scenarios.some(s => s.id === id))) throw new Error('Unknown scenario in AKQL_EVAL_ONLY');
 for (const s of scenarios) {
   if (only && !only.includes(s.id)) continue;
   const dir = path.join(root, 'data', s.id);

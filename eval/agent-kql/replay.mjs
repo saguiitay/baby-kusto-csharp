@@ -7,6 +7,27 @@ import { fileURLToPath } from 'node:url';
 
 const exe = process.env.AKQL_EXE ?? fileURLToPath(new URL('../../src/BabyKusto.Cli/bin/publish/BabyKusto.Cli.exe', import.meta.url));
 const cases = {
+  'audit-window': {
+    args: ['run', `A | where ts >= datetime(2026-11-01T00:30:00Z) and ts < datetime(2026-11-01T01:30:00Z) and outcome =~ 'deny'
+      | summarize n=count() by u=tostring(actor.user) | summarize sum(n), count(), countif(n>=25)`, 'A=audit.jsonl'],
+    read: ([[[denied, users, frequent]]]) => ({ denied, users, frequent }),
+  },
+  'ci-regression': {
+    args: ['run', `let J=B | where result=='pass' | summarize b=avg(ms) by job
+      | join kind=inner (A | where result=='pass' | summarize a=avg(ms) by job) on job | extend delta=a-b;
+      J | top 1 by delta desc | project job, round(delta,0); J | where delta>100 | count`, 'B=before.csv', 'A=after.csv'],
+    read: ([[[slowestChange, increaseMs]], [[regressions]]]) => ({ slowestChange, increaseMs, regressions }),
+  },
+  'payment-revisions': {
+    args: ['run', `P | summarize arg_max(revision, *) by payment | where state=='paid'
+      | join kind=inner (C | where region=='EU') on customer | summarize count(), sum(cents), dcount(customer)`,
+      'P=payments.csv', 'C=customers.csv'],
+    read: ([[[paid, cents, buyers]]]) => ({ paid, cents, buyers }),
+  },
+  'small-stock': {
+    args: ['run', `T | where warehouse=='East' and units<target | summarize count(), sum(target-units)`, 'T=stock.csv'],
+    read: ([[[low, needed]]]) => ({ low, needed }),
+  },
   'git-history': {
     args: ['recipe', 'git-history', 'repo=repo', 'branch=main', 'since=2026-10-01T00:00:00Z', 'top=1'],
     read: ([[[nonMergeCommits]], [[topAuthor, topAuthorCommits]], [[mostChangedFile, mostChangedFileCommits]], [[mostLinesAddedAuthor]]]) =>
@@ -97,7 +118,7 @@ export function runReplay(root, key, check) {
       const result = JSON.parse(output);
       if (result.warnings.length || Object.values(result.inputs).some(input => !input.readToEnd))
         throw new Error(`${id}: incomplete input or warnings: ${JSON.stringify(result.warnings)}`);
-      const answer = read(result.results.map(r => r.rows));
+      const answer = read((result.results ?? [result]).map(r => r.rows));
       const wrong = Object.keys(fields).filter(k => !check(fields[k], answer[k]));
       if (wrong.length) {
         passed = false;
