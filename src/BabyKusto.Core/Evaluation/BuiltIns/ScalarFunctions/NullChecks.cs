@@ -34,11 +34,28 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         {
             Debug.Assert(arguments.Length == 1);
             var column = arguments[0].Column;
-            var raw = column.RawData;
             var data = new bool?[column.RowCount];
-            for (int i = 0; i < data.Length; i++)
+            switch (column)
             {
-                data[i] = Check(raw.GetValue(i), column.Type);
+                case Column<string> strings:
+                    var values = strings.Data;
+                    for (int i = 0; i < data.Length; i++)
+                    {
+                        data[i] = (_checkEmpty && string.IsNullOrEmpty(values[i])) != _negate;
+                    }
+                    break;
+                case Column<JsonNode> nodes:
+                    for (int i = 0; i < data.Length; i++)
+                    {
+                        data[i] = Check(nodes.Data[i], ScalarTypes.Dynamic);
+                    }
+                    break;
+                default:
+                    for (int i = 0; i < data.Length; i++)
+                    {
+                        data[i] = column.IsNull(i) != _negate;
+                    }
+                    break;
             }
 
             return new ColumnarResult(Column.Create(ScalarTypes.Bool, data));

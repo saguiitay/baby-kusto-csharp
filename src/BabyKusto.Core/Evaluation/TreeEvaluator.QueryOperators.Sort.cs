@@ -1,7 +1,8 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
+using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -49,79 +50,120 @@ namespace BabyKusto.Core.Evaluation
 
             public IEnumerable<ITableChunk> GetData()
             {
-                var allData = new List<object?>[_input.Type.Columns.Count];
-                for (int i = 0; i < allData.Length; i++)
+                // Input columns stay typed (concatenated, then gathered in sorted order); only sort keys are boxed for the comparers.
+                var parts = new List<Column>[_input.Type.Columns.Count];
+                for (int i = 0; i < parts.Length; i++)
                 {
-                    allData[i] = new List<object?>();
+                    parts[i] = new List<Column>();
                 }
 
-                var sortColumnsData = new List<object?>[_sortColumns.Length];
+                var sortKeys = new List<object?>[_sortColumns.Length];
                 for (int i = 0; i < _sortColumns.Length; i++)
                 {
-                    sortColumnsData[i] = new List<object?>();
+                    sortKeys[i] = new List<object?>();
                 }
 
                 foreach (var chunk in _input.GetData())
                 {
-                    for (int i = 0; i < allData.Length; i++)
+                    if (chunk.RowCount == 0)
                     {
-                        var sourceColumn = chunk.Columns[i].RawData;
-                        for (int j = 0; j < chunk.RowCount; j++)
-                        {
-                            allData[i].Add(sourceColumn.GetValue(j));
-                        }
+                        continue;
+                    }
+
+                    for (int i = 0; i < parts.Length; i++)
+                    {
+                        parts[i].Add(chunk.Columns[i]);
                     }
 
                     var chunkContext = _context with { Chunk = chunk };
                     for (int i = 0; i < _sortColumns.Length; i++)
                     {
-                        var sortExpression = _sortColumns[i].Expression;
-                        var sortExpressionResult = sortExpression.Accept(_evaluator, chunkContext);
+                        var sortExpressionResult = _sortColumns[i].Expression.Accept(_evaluator, chunkContext);
                         Debug.Assert(sortExpressionResult != null);
                         var sortedChunkColumn = ((ColumnarResult)sortExpressionResult).Column;
+                        var keys = sortKeys[i];
+                        keys.EnsureCapacity(keys.Count + sortedChunkColumn.RowCount);
                         for (int j = 0; j < sortedChunkColumn.RowCount; j++)
                         {
-                            sortColumnsData[i].Add(sortedChunkColumn.RawData.GetValue(j));
+                            keys.Add(sortedChunkColumn.GetValue(j));
                         }
                     }
                 }
 
-                var sortedIndexes = new int[sortColumnsData[0].Count];
-                for (int i = 0; i < sortedIndexes.Length; i++)
+                int rowCount = parts.Length == 0 ? 0 : parts[0].Sum(c => c.RowCount);
+                var resultColumns = new Column[parts.Length];
+                if (rowCount == 0)
                 {
-                    sortedIndexes[i] = i;
+                    for (int i = 0; i < resultColumns.Length; i++)
+                    {
+                        resultColumns[i] = ColumnHelpers.CreateBuilder(_input.Type.Columns[i].Type).ToColumn();
+                    }
+
+                    yield return new TableChunk(this, resultColumns);
+                    yield break;
                 }
 
-                Array.Sort(
-                    sortedIndexes,
-                    (a, b) =>
+                var pooled = ArrayPool<int>.Shared.Rent(rowCount);
+                var pooledParts = ArrayPool<int>.Shared.Rent(rowCount);
+                var pooledRows = ArrayPool<int>.Shared.Rent(rowCount);
+                try
+                {
+                    var sortedIndexes = pooled.AsSpan(0, rowCount);
+                    for (int i = 0; i < sortedIndexes.Length; i++)
+                    {
+                        sortedIndexes[i] = i;
+                    }
+
+                    // Ties keep input order (Array.Sort alone isn't stable).
+                    sortedIndexes.Sort((a, b) =>
                     {
                         for (int i = 0; i < _sortColumns.Length; i++)
                         {
-                            var column = sortColumnsData[i];
-                            int result = _sortColumns[i].Comparer.Compare(column[a], column[b]);
-
+                            var keys = sortKeys[i];
+                            int result = _sortColumns[i].Comparer.Compare(keys[a], keys[b]);
                             if (result != 0)
                             {
                                 return result;
                             }
                         }
 
-                        return 0;
+                        return a.CompareTo(b);
                     });
 
-                var resultColumns = new ColumnBuilder[allData.Length];
-                for (int i = 0; i < resultColumns.Length; i++)
-                {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(_input.Type.Columns[i].Type);
-                    for (int j = 0; j < sortedIndexes.Length; j++)
+                    // Map global row numbers to (chunk, row) once; every column gathers with the same map.
+                    var chunkStarts = new int[parts[0].Count];
+                    for (int p = 1; p < chunkStarts.Length; p++)
                     {
-                        resultColumns[i].Add(allData[i][sortedIndexes[j]]);
+                        chunkStarts[p] = chunkStarts[p - 1] + parts[0][p - 1].RowCount;
+                    }
+
+                    var partIndexes = pooledParts.AsSpan(0, rowCount);
+                    var rowIndexes = pooledRows.AsSpan(0, rowCount);
+                    for (int i = 0; i < rowCount; i++)
+                    {
+                        var global = sortedIndexes[i];
+                        var part = Array.BinarySearch(chunkStarts, global);
+                        if (part < 0)
+                        {
+                            part = ~part - 1;
+                        }
+                        partIndexes[i] = part;
+                        rowIndexes[i] = global - chunkStarts[part];
+                    }
+
+                    for (int i = 0; i < resultColumns.Length; i++)
+                    {
+                        resultColumns[i] = parts[i][0].GatherFrom(parts[i], partIndexes, rowIndexes);
                     }
                 }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(pooled);
+                    ArrayPool<int>.Shared.Return(pooledParts);
+                    ArrayPool<int>.Shared.Return(pooledRows);
+                }
 
-                var resultChunk = new TableChunk(this, resultColumns.Select(c => c.ToColumn()).ToArray());
-                yield return resultChunk;
+                yield return new TableChunk(this, resultColumns);
             }
 
             public IAsyncEnumerable<ITableChunk> GetDataAsync(CancellationToken cancellation = default)

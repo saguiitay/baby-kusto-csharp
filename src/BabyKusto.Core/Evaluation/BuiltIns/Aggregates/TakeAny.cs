@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System.Diagnostics;
@@ -11,7 +11,7 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         {
             Debug.Assert(arguments.Length == 1);
             var column = arguments[0].Column;
-            return new ScalarResult(column.Type, column.RowCount > 0 ? column.RawData.GetValue(0) : null);
+            return new ScalarResult(column.Type, column.RowCount > 0 ? column.GetValue(0) : null);
         }
     }
 }

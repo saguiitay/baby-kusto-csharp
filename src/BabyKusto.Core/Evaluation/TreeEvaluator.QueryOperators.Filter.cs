@@ -54,25 +54,33 @@ namespace BabyKusto.Core.Evaluation
                 }
                 else if (evaluated is ColumnarResult columnar)
                 {
-                    var resultColumns = new ColumnBuilder[chunk.Columns.Length];
-                    for (int j = 0; j < chunk.Columns.Length; j++)
+                    var mask = ((Column<bool?>)columnar.Column).Data.AsSpan(0, chunk.RowCount);
+                    int selected = 0;
+                    foreach (var keep in mask)
                     {
-                        resultColumns[j] = chunk.Columns[j].CreateBuilder();
-                    }
-
-                    var predicateColumn = (Column<bool?>)columnar.Column;
-                    for (int i = 0; i < predicateColumn.RowCount; i++)
-                    {
-                        if (predicateColumn[i] == true)
+                        if (keep == true)
                         {
-                            for (int j = 0; j < chunk.Columns.Length; j++)
-                            {
-                                resultColumns[j].Add(chunk.Columns[j].RawData.GetValue(i));
-                            }
+                            selected++;
                         }
                     }
 
-                    return (default, new TableChunk(this, resultColumns.Select(c => c.ToColumn()).ToArray()), false);
+                    if (selected == 0)
+                    {
+                        return (default, null, false);
+                    }
+
+                    if (selected == mask.Length)
+                    {
+                        return (default, chunk.ReParent(this), false);
+                    }
+
+                    var resultColumns = new Column[chunk.Columns.Length];
+                    for (int j = 0; j < resultColumns.Length; j++)
+                    {
+                        resultColumns[j] = chunk.Columns[j].Where(mask, selected);
+                    }
+
+                    return (default, new TableChunk(this, resultColumns), false);
                 }
                 else
                 {

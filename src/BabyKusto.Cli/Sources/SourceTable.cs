@@ -184,7 +184,7 @@ internal sealed class SourceTable : ITableSource
             for (var row = 0; row < count; row++)
             {
                 var values = new object?[chunk.Length];
-                for (var j = 0; j < chunk.Length; j++) values[j] = chunk[j].RawData.GetValue(row);
+                for (var j = 0; j < chunk.Length; j++) values[j] = chunk[j].GetValue(row);
                 yield return values;
             }
         }

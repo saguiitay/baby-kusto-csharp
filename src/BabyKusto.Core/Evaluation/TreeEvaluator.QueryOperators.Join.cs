@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -85,6 +85,7 @@ namespace BabyKusto.Core.Evaluation
 
                 var numColumns = table.Type.Columns.Count;
                 var onExpressions = _onClauses.Select(c => isLeft ? c.Left : c.Right).ToArray();
+                var probe = new object?[onExpressions.Length];
                 foreach (var chunk in table.GetData())
                 {
                     var onValuesColumns = new List<Column>(_onClauses.Count);
@@ -103,14 +104,16 @@ namespace BabyKusto.Core.Evaluation
                     var numRows = chunk.RowCount;
                     for (int i = 0; i < numRows; i++)
                     {
-                        var onValues = onValuesColumns.Select(c => (object?)c.RawData.GetValue(i)).ToList();
-
-                        // TODO: Should nulls be treated differently than empty string?
-                        // TODO: Use a less expensive composite key computation
-                        var key = string.Join("|", onValues.Select(v => Uri.EscapeDataString(v?.ToString() ?? "")));
-                        if (!result.Buckets.TryGetValue(key, out var bucket))
+                        // The probe is reused for lookups and only copied when it starts a new bucket.
+                        for (int k = 0; k < probe.Length; k++)
                         {
-                            bucket = (OnValues: onValues, Data: new ColumnBuilder[numColumns]);
+                            probe[k] = onValuesColumns[k].GetValue(i);
+                        }
+
+                        if (!result.Buckets.TryGetValue(probe, out var bucket))
+                        {
+                            var key = (object?[])probe.Clone();
+                            bucket = (OnValues: key, Data: new ColumnBuilder[numColumns]);
                             for (int j = 0; j < numColumns; j++)
                             {
                                 bucket.Data[j] = ColumnHelpers.CreateBuilder(chunk.Columns[j].Type);
@@ -121,7 +124,7 @@ namespace BabyKusto.Core.Evaluation
 
                         for (int j = 0; j < numColumns; j++)
                         {
-                            bucket.Data[j].Add(chunk.Columns[j].RawData.GetValue(i));
+                            chunk.Columns[j].AppendTo(bucket.Data[j], i);
                         }
                     }
                 }
@@ -164,13 +167,13 @@ namespace BabyKusto.Core.Evaluation
                                 for (int c = 0; c < numLeftColumns; c++)
                                 {
                                     var leftCol = kvp.Value.Data[c];
-                                    resultColumns[c].Add(leftCol[i]);
+                                    resultColumns[c].AddFrom(leftCol, i);
                                 }
 
                                 for (int c = 0; c < numRightColumns; c++)
                                 {
                                     var rightCol = rightValue.Data[c];
-                                    resultColumns[numLeftColumns + c].Add(rightCol[j]);
+                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
                                 }
                             }
                         }
@@ -327,13 +330,13 @@ namespace BabyKusto.Core.Evaluation
                                 for (int c = 0; c < numLeftColumns; c++)
                                 {
                                     var leftCol = kvp.Value.Data[c];
-                                    resultColumns[c].Add(leftCol[i]);
+                                    resultColumns[c].AddFrom(leftCol, i);
                                 }
 
                                 for (int c = 0; c < numRightColumns; c++)
                                 {
                                     var rightCol = rightValue.Data[c];
-                                    resultColumns[numLeftColumns + c].Add(rightCol[j]);
+                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
                                 }
                             }
                         }
@@ -346,7 +349,7 @@ namespace BabyKusto.Core.Evaluation
                             for (int c = 0; c < numLeftColumns; c++)
                             {
                                 var leftCol = kvp.Value.Data[c];
-                                resultColumns[c].Add(leftCol[i]);
+                                resultColumns[c].AddFrom(leftCol, i);
                             }
 
                             for (int c = 0; c < numRightColumns; c++)
@@ -395,13 +398,13 @@ namespace BabyKusto.Core.Evaluation
                                 for (int c = 0; c < numLeftColumns; c++)
                                 {
                                     var leftCol = leftValue.Data[c];
-                                    resultColumns[c].Add(leftCol[i]);
+                                    resultColumns[c].AddFrom(leftCol, i);
                                 }
 
                                 for (int c = 0; c < numRightColumns; c++)
                                 {
                                     var rightCol = kvp.Value.Data[c];
-                                    resultColumns[numLeftColumns + c].Add(rightCol[j]);
+                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
                                 }
                             }
                         }
@@ -418,7 +421,7 @@ namespace BabyKusto.Core.Evaluation
                             for (int c = 0; c < numRightColumns; c++)
                             {
                                 var rightCol = kvp.Value.Data[c];
-                                resultColumns[numLeftColumns + c].Add(rightCol[i]);
+                                resultColumns[numLeftColumns + c].AddFrom(rightCol, i);
                             }
                         }
                     }
@@ -462,13 +465,13 @@ namespace BabyKusto.Core.Evaluation
                                 for (int c = 0; c < numLeftColumns; c++)
                                 {
                                     var leftCol = kvp.Value.Data[c];
-                                    resultColumns[c].Add(leftCol[i]);
+                                    resultColumns[c].AddFrom(leftCol, i);
                                 }
 
                                 for (int c = 0; c < numRightColumns; c++)
                                 {
                                     var rightCol = rightValue.Data[c];
-                                    resultColumns[numLeftColumns + c].Add(rightCol[j]);
+                                    resultColumns[numLeftColumns + c].AddFrom(rightCol, j);
                                 }
                             }
                         }
@@ -481,7 +484,7 @@ namespace BabyKusto.Core.Evaluation
                             for (int c = 0; c < numLeftColumns; c++)
                             {
                                 var leftCol = kvp.Value.Data[c];
-                                resultColumns[c].Add(leftCol[i]);
+                                resultColumns[c].AddFrom(leftCol, i);
                             }
 
                             for (int c = 0; c < numRightColumns; c++)
@@ -508,7 +511,7 @@ namespace BabyKusto.Core.Evaluation
                             for (int c = 0; c < numRightColumns; c++)
                             {
                                 var rightCol = kvp.Value.Data[c];
-                                resultColumns[numLeftColumns + c].Add(rightCol[i]);
+                                resultColumns[numLeftColumns + c].AddFrom(rightCol, i);
                             }
                         }
                     }
@@ -529,7 +532,7 @@ namespace BabyKusto.Core.Evaluation
                 }
 
                 public ITableSource Table { get; }
-                public Dictionary<string, (List<object?> OnValues, ColumnBuilder[] Data)> Buckets { get; } = new();
+                public Dictionary<object?[], (object?[] OnValues, ColumnBuilder[] Data)> Buckets { get; } = new(JoinKeyComparer.Instance);
             }
         }
     }

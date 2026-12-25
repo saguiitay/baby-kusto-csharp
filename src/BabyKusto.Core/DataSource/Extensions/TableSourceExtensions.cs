@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -50,7 +50,7 @@ namespace BabyKusto.Core.Extensions
                             writer.Write("; ");
                         }
 
-                        var v = chunk.Columns[j].RawData.GetValue(i);
+                        var v = chunk.Columns[j].GetValue(i);
                         if (chunk.Columns[j].Type == ScalarTypes.String)
                         {
                             writer.Write((string?)v ?? string.Empty);

@@ -111,7 +111,7 @@ internal static class Worker
                             if (rows.Count == limits.MaxOutputRows) { truncated = true; break; }
                             rows.Add(chunk.Columns.Select(c =>
                             {
-                                var cell = Output.Cell(c.RawData.GetValue(row), limits.MaxCellChars, out var cut);
+                                var cell = Output.Cell(c.GetValue(row), limits.MaxCellChars, out var cut);
                                 if (cut) truncatedCells++;
                                 return cell;
                             }).ToArray());

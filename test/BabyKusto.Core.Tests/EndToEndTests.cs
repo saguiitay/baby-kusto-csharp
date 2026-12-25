@@ -192,6 +192,77 @@ a:long; count_:long
         }
 
         [Fact]
+        public void Summarize_CompositeTypedKeys()
+        {
+            // Arrange
+            string query = @"
+let input = datatable(t:datetime, k:long, s:string, v:real, d:dynamic)
+[
+    datetime(2026-01-01 00:00:00.1), 1, 'a', 1, dynamic({""x"":1}),
+    datetime(2026-01-01 00:00:00.2), 1, 'a', 2, dynamic({""x"":1}),
+    datetime(2026-01-01 00:00:00.1), long(null), 'a', 4, dynamic({""x"":2}),
+    datetime(2026-01-01 00:00:00.1), 1, 'a', 8, dynamic({""x"":1}),
+];
+input
+| summarize n=count(), total=sum(v), x=sum(tolong(d.x)) by t, k
+";
+
+            string expected = @"
+t:datetime; k:long; n:long; total:real; x:long
+------------------
+2026-01-01T00:00:00.1000000; 1; 2; 9; 2
+2026-01-01T00:00:00.2000000; 1; 1; 2; 1
+2026-01-01T00:00:00.1000000; (null); 1; 4; 2
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void Join_TypedKeysDistinguishSubSecondDatetimes()
+        {
+            // Arrange
+            string query = @"
+let l = datatable(t:datetime, a:string) [ datetime(2026-01-01 00:00:00.1), 'x', datetime(2026-01-01 00:00:00.2), 'y' ];
+let r = datatable(t:datetime, b:long) [ datetime(2026-01-01 00:00:00.2), 2 ];
+l | join kind=inner r on t | project a, b
+";
+
+            string expected = @"
+a:string; b:long
+------------------
+y; 2
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
+        public void Sort_TiesKeepInputOrder()
+        {
+            // Arrange
+            string query = @"
+datatable(k:long, v:string) [ 2, 'a', 1, 'b', 2, 'c', 1, 'd', 2, 'e' ]
+| order by k desc
+";
+
+            string expected = @"
+k:long; v:string
+------------------
+2; a
+2; c
+2; e
+1; b
+1; d
+";
+
+            // Act & Assert
+            Test(query, expected);
+        }
+
+        [Fact]
         public void Summarize_NoByExpressions1()
         {
             // Arrange

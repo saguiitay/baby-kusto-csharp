@@ -39,10 +39,10 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         {
             Debug.Assert(arguments.Length == _names.Length);
             var rowCount = arguments.Length == 0 ? 0 : arguments[0].Column.RowCount;
-            var raw = new Array[arguments.Length];
+            var raw = new Column[arguments.Length];
             for (int c = 0; c < arguments.Length; c++)
             {
-                raw[c] = arguments[c].Column.RawData;
+                raw[c] = arguments[c].Column;
             }
 
             var data = new JsonNode?[rowCount];

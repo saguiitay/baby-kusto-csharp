@@ -98,7 +98,7 @@ namespace BabyKusto.Core.Evaluation
                     {
                         var value = expanded[k] switch
                         {
-                            ColumnarResult columnar => columnar.Column.RawData.GetValue(row),
+                            ColumnarResult columnar => columnar.Column.GetValue(row),
                             ScalarResult scalar => scalar.Value,
                             _ => throw new InvalidOperationException($"Unexpected mv-expand expression result: {expanded[k]}."),
                         };
@@ -114,7 +114,7 @@ namespace BabyKusto.Core.Evaluation
                             var passThroughIndex = _node.PassThroughColumnIndexes[c];
                             if (passThroughIndex >= 0)
                             {
-                                builders[c].Add(chunk.Columns[passThroughIndex].RawData.GetValue(row));
+                                builders[c].Add(chunk.Columns[passThroughIndex].GetValue(row));
                             }
                         }
 

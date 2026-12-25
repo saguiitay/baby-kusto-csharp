@@ -25,7 +25,7 @@ namespace BabyKusto.Core.Evaluation
             bool leftIsString = node.Left.ResultType.Simplify() == ScalarTypes.String;
 
             var staticValues = new List<object>();
-            var rowValues = new List<Array>();
+            var rowValues = new List<Column>();
             var rowValueResults = new List<EvaluationResult>();
             for (int i = 0; i < node.Values.ChildCount; i++)
             {
@@ -35,7 +35,7 @@ namespace BabyKusto.Core.Evaluation
                         AddInValue(staticValues, s.Value);
                         break;
                     case ColumnarResult c:
-                        rowValues.Add(c.Column.RawData);
+                        rowValues.Add(c.Column);
                         rowValueResults.Add(c);
                         break;
                     case TabularResult t:
@@ -46,7 +46,7 @@ namespace BabyKusto.Core.Evaluation
                                 continue;
                             }
 
-                            var raw = chunk.Columns[0].RawData;
+                            var raw = chunk.Columns[0];
                             for (int r = 0; r < chunk.RowCount; r++)
                             {
                                 AddInValue(staticValues, raw.GetValue(r));
@@ -144,7 +144,7 @@ namespace BabyKusto.Core.Evaluation
             {
                 for (int i = 0; i < inputs.Length; i++)
                 {
-                    values[i] = inputs[i] is ColumnarResult c ? c.Column.RawData.GetValue(row) : ((ScalarResult)inputs[i]).Value;
+                    values[i] = inputs[i] is ColumnarResult c ? c.Column.GetValue(row) : ((ScalarResult)inputs[i]).Value;
                 }
 
                 data[row] = test(values, row);

@@ -21,11 +21,10 @@ namespace BabyKusto.Core.Evaluation.BuiltIns.Impl
         {
             Debug.Assert(arguments.Length == 1);
             var column = arguments[0].Column;
-            var raw = column.RawData;
-            var data = new string?[column.RowCount];
+                        var data = new string?[column.RowCount];
             for (int i = 0; i < data.Length; i++)
             {
-                data[i] = Impl(raw.GetValue(i), column.Type);
+                data[i] = Impl(column.GetValue(i), column.Type);
             }
 
             return new ColumnarResult(Column.Create(ScalarTypes.String, data));

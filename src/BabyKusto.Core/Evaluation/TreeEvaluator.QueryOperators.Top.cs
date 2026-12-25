@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using System;
+using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -71,10 +72,18 @@ namespace BabyKusto.Core.Evaluation
                 long sequence = 0;
                 Candidate? worstKept = null;
 
+                // Kept rows reference their chunk; values are gathered typed at the end.
+                var chunks = new List<ITableChunk>();
                 if (_count > 0)
                 {
+                    var probe = new Candidate(new object?[_sortColumns.Length], 0, 0, 0);
                     foreach (var chunk in _input.GetData())
                     {
+                        if (chunk.RowCount == 0)
+                        {
+                            continue;
+                        }
+
                         var chunkContext = _context with { Chunk = chunk };
                         var keyColumns = new Column[_sortColumns.Length];
                         for (int i = 0; i < _sortColumns.Length; i++)
@@ -84,29 +93,29 @@ namespace BabyKusto.Core.Evaluation
                             keyColumns[i] = ((ColumnarResult)keyResult).Column;
                         }
 
+                        int chunkIndex = -1;
                         for (int row = 0; row < chunk.RowCount; row++)
                         {
-                            var keys = new object?[keyColumns.Length];
-                            for (int i = 0; i < keys.Length; i++)
+                            for (int i = 0; i < keyColumns.Length; i++)
                             {
-                                keys[i] = keyColumns[i].RawData.GetValue(row);
+                                probe.Keys[i] = keyColumns[i].GetValue(row);
                             }
 
-                            var candidate = new Candidate(keys, sequence++, null);
+                            var rowSequence = sequence++;
 
                             // After a compaction, rows that can't beat the worst kept row can never make the result.
-                            if (worstKept != null && Compare(candidate, worstKept) >= 0)
+                            if (worstKept != null && CompareKeys(probe.Keys, worstKept.Keys) >= 0)
                             {
                                 continue;
                             }
 
-                            var values = new object?[chunk.Columns.Length];
-                            for (int i = 0; i < values.Length; i++)
+                            if (chunkIndex < 0)
                             {
-                                values[i] = chunk.Columns[i].RawData.GetValue(row);
+                                chunkIndex = chunks.Count;
+                                chunks.Add(chunk);
                             }
 
-                            candidates.Add(candidate with { Values = values });
+                            candidates.Add(new Candidate((object?[])probe.Keys.Clone(), rowSequence, chunkIndex, row));
                             if (candidates.Count >= compactThreshold)
                             {
                                 candidates.Sort(comparer);
@@ -123,17 +132,44 @@ namespace BabyKusto.Core.Evaluation
                     }
                 }
 
-                var resultColumns = new ColumnBuilder[_input.Type.Columns.Count];
-                for (int i = 0; i < resultColumns.Length; i++)
+                var resultColumns = new Column[_input.Type.Columns.Count];
+                if (candidates.Count == 0)
                 {
-                    resultColumns[i] = ColumnHelpers.CreateBuilder(_input.Type.Columns[i].Type);
-                    foreach (var candidate in candidates)
+                    for (int i = 0; i < resultColumns.Length; i++)
                     {
-                        resultColumns[i].Add(candidate.Values![i]);
+                        resultColumns[i] = ColumnHelpers.CreateBuilder(_input.Type.Columns[i].Type).ToColumn();
+                    }
+                }
+                else
+                {
+                    var partIndexes = ArrayPool<int>.Shared.Rent(candidates.Count);
+                    var rowIndexes = ArrayPool<int>.Shared.Rent(candidates.Count);
+                    try
+                    {
+                        for (int k = 0; k < candidates.Count; k++)
+                        {
+                            partIndexes[k] = candidates[k].Chunk;
+                            rowIndexes[k] = candidates[k].Row;
+                        }
+
+                        var parts = new Column[chunks.Count];
+                        for (int i = 0; i < resultColumns.Length; i++)
+                        {
+                            for (int p = 0; p < parts.Length; p++)
+                            {
+                                parts[p] = chunks[p].Columns[i];
+                            }
+                            resultColumns[i] = parts[0].GatherFrom(parts, partIndexes.AsSpan(0, candidates.Count), rowIndexes.AsSpan(0, candidates.Count));
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<int>.Shared.Return(partIndexes);
+                        ArrayPool<int>.Shared.Return(rowIndexes);
                     }
                 }
 
-                yield return new TableChunk(this, resultColumns.Select(c => c.ToColumn()).ToArray());
+                yield return new TableChunk(this, resultColumns);
             }
 
             public IAsyncEnumerable<ITableChunk> GetDataAsync(CancellationToken cancellation = default)
@@ -143,19 +179,25 @@ namespace BabyKusto.Core.Evaluation
 
             private int Compare(Candidate a, Candidate b)
             {
+                int result = CompareKeys(a.Keys, b.Keys);
+                return result != 0 ? result : a.Sequence.CompareTo(b.Sequence);
+            }
+
+            private int CompareKeys(object?[] a, object?[] b)
+            {
                 for (int i = 0; i < _sortColumns.Length; i++)
                 {
-                    int result = _sortColumns[i].Comparer.Compare(a.Keys[i], b.Keys[i]);
+                    int result = _sortColumns[i].Comparer.Compare(a[i], b[i]);
                     if (result != 0)
                     {
                         return result;
                     }
                 }
 
-                return a.Sequence.CompareTo(b.Sequence);
+                return 0;
             }
 
-            private record Candidate(object?[] Keys, long Sequence, object?[]? Values);
+            private sealed record Candidate(object?[] Keys, long Sequence, int Chunk, int Row);
         }
     }
 }

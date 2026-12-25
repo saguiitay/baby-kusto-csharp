@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -12,6 +12,9 @@ namespace BabyKusto.Core.Util
     {
         public abstract void Add(object? value);
         public abstract void AddRange(ColumnBuilder other);
+
+        /// <summary>Appends <paramref name="source"/>'s value at <paramref name="index"/>; both builders have the same type.</summary>
+        public abstract void AddFrom(ColumnBuilder source, int index);
         public abstract Column ToColumn();
         public abstract ColumnBuilder Clone();
         public abstract ColumnBuilder NewEmpty();
@@ -44,6 +47,11 @@ namespace BabyKusto.Core.Util
                 throw new ArgumentException($"Expected other of type {TypeNameHelper.GetTypeDisplayName(typeof(ColumnBuilder<T>))}, found {TypeNameHelper.GetTypeDisplayName(other)}");
             }
             _data.AddRange(typedOther._data);
+        }
+
+        public override void AddFrom(ColumnBuilder source, int index)
+        {
+            _data.Add(((ColumnBuilder<T>)source)._data[index]);
         }
 
         public override void Add(object? value)
