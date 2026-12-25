@@ -32,7 +32,8 @@ It exposes six tools: `kql_query`, `kql_profile`, `kql_recipe`, `kql_load`, `kql
 ## Commands
 
 ```sh
-agent-kql recipes                                        # list ready-made analyses
+agent-kql recipes [name]                                 # list all analyses or inspect just one
+agent-kql schema R=requests.csv D=deploys.json           # names and types only; MCP: kql_profile with schemaOnly=true
 agent-kql recipe log-errors path=logs\*.log              # run one; the response includes the KQL it used
 agent-kql recipe git-history repo=. branch=main since=2026-01-01 top=5  # non-merge totals, authors, files and additions
 agent-kql profile export.json                            # columns, nulls, distinct values, top values, JSON keys, sample rows

@@ -35,9 +35,11 @@ try
             return await Run(new WorkerRequest { Query = inlineQuery, Bindings = ParseBindings(sources) }, options, ct);
         case ["query", var queryFile, .. var sources]:
             return await Run(new WorkerRequest { Query = ReadQueryFile(queryFile), Bindings = ParseBindings(sources) }, options, ct);
-        case ["profile", var target]:
+        case ["schema", .. var targets] when targets.Length > 1:
+            return await Run(new WorkerRequest { Op = "schema", Bindings = ParseBindings(targets) }, options, ct);
+        case ["schema" or "profile", var target]:
             var binding = target.Contains('=') && Snapshots.IsIdentifier(target.Split('=', 2)[0]) ? ParseBindings([target])[0] : new Binding("T", target);
-            return await Run(new WorkerRequest { Op = "profile", Bindings = [binding] }, options, ct);
+            return await Run(new WorkerRequest { Op = rest[0], Bindings = [binding] }, options, ct);
         case ["load", .. var loads] when loads.Length > 0:
             return await Run(new WorkerRequest { Op = "load", Bindings = ParseBindings(loads) }, options, ct);
         case ["tables"]:
@@ -51,6 +53,9 @@ try
             return 0;
         case ["recipes"]:
             Write(Recipes.List());
+            return 0;
+        case ["recipes", var name]:
+            Write(Recipes.List(name));
             return 0;
         case ["recipe", var recipeName, .. var recipeArgs]:
             var parsed = recipeArgs.Select(a => a.Split('=', 2)).ToArray();
@@ -176,7 +181,8 @@ static object Describe() => new
         "run <KQL> [Table=source ...]",
         "query <query.kql> [Table=source ...]",
         "profile <source | Table=source | session-table>",
-        "recipes",
+        "schema <source | session-table | Table=source ...>   (column names and types only)",
+        "recipes [name]",
         "recipe <name> [param=value ...]",
         "load Table=source [...]   (session tables; live sources are captured once)",
         "tables | drop <Table> | clear",

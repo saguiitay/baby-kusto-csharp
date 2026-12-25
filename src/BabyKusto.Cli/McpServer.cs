@@ -5,7 +5,6 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BabyKusto.Cli.Sources;
-using BabyKusto.Core;
 
 namespace BabyKusto.Cli;
 
@@ -111,7 +110,8 @@ internal sealed class McpServer
     private static JsonArray Tools()
     {
         var auto = string.Join("; ", SourceCatalog.Kinds.Where(k => k.AutoTable != null).Select(k => $"{k.AutoTable}({string.Join(", ", k.Columns!.Select(c => c.ToString()))})"));
-        var sources = string.Join("\n", SourceCatalog.Kinds.Select(k => $"- {k.Form}: {k.Description}" + (k.Columns != null && k.AutoTable == null ? $" Columns: {string.Join(", ", k.Columns.Select(c => c.ToString()))}." : "")));
+        var sources = string.Join("\n", SourceCatalog.Kinds.Where(k => k.AutoTable == null).Select(k =>
+            k.Form + (k.Columns == null ? "" : ": " + string.Join(", ", k.Columns.Select(c => c.name)))));
         var tablesProperty = new JsonObject
         {
             ["type"] = "object",
@@ -122,8 +122,7 @@ internal sealed class McpServer
         [
             Tool("kql_query",
                 $"Run a KQL query over local data and return JSON rows. Processes and Perf bind automatically when referenced ({auto}); session tables (kql_load) bind by name; bind anything else via 'tables'.\nSources:\n{sources}\n" +
-                $"Supported operators: {string.Join(", ", BabyKustoCapabilities.QueryOperators)}. Expression operators: {string.Join(", ", BabyKustoCapabilities.ExpressionOperators)}. Scalar functions: {string.Join(", ", BabyKustoCapabilities.ScalarFunctions)}. Aggregates: {string.Join(", ", BabyKustoCapabilities.AggregateFunctions)}. Window: {string.Join(", ", BabyKustoCapabilities.WindowFunctions)}. " +
-                "Anything else fails with an error that names the unsupported construct and quotes it in 'at'; rewrite only that part. dcount is exact. Bracket keyword column names such as ['missing'] or ['count']. On errors, the response lists analyzer diagnostics and table schemas.",
+                "\nGit rows are file changes: use dcount(commit). Build diagnostics are deduplicated. Log levels are normalized; stack traces join the entry. See kql_tables for full source semantics. BabyKusto supports a KQL subset; use iff instead of case. dcount is exact. Bracket keywords like ['count']. Errors include schemas and failing constructs.",
                 new JsonObject
                 {
                     ["query"] = new JsonObject { ["type"] = "string", ["description"] = "A tabular KQL query, or several separated by ';' (a batch, returned as 'results' in order; let statements are shared)." },
@@ -132,10 +131,11 @@ internal sealed class McpServer
                     ["timeoutSeconds"] = new JsonObject { ["type"] = "integer", ["description"] = "Time limit (default 60, max 600).", ["minimum"] = 1, ["maximum"] = 600 },
                 }, ["query"]),
             Tool("kql_profile",
-                "Profile a source or session table in one call: row count, per-column type, nulls, distinct values, min/max, top values, JSON key frequencies, and sample rows. Use before writing queries against unfamiliar data.",
+                "Use schemaOnly=true for names and types. Otherwise compute counts, ranges, top values, JSON keys and sample rows.",
                 new JsonObject
                 {
                     ["source"] = new JsonObject { ["type"] = "string", ["description"] = "A source such as 'log:app.log' or 'export.csv', or a session table name." },
+                    ["schemaOnly"] = new JsonObject { ["type"] = "boolean" },
                     ["timeoutSeconds"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 600 },
                 }, ["source"]),
             Tool("kql_load",
@@ -185,7 +185,7 @@ internal sealed class McpServer
                     request = new WorkerRequest { Query = Str(args, "query"), Bindings = Bindings(args), MaxRows = args["maxRows"]?.GetValue<int>() ?? 200 };
                     break;
                 case "kql_profile":
-                    request = new WorkerRequest { Op = "profile", Bindings = [new Binding("T", Str(args, "source"))] };
+                    request = new WorkerRequest { Op = args["schemaOnly"]?.GetValue<bool>() == true ? "schema" : "profile", Bindings = [new Binding("T", Str(args, "source"))] };
                     break;
                 case "kql_load":
                     request = new WorkerRequest { Op = "load", Bindings = Bindings(args) };

@@ -94,7 +94,7 @@ internal static class Recipes
     private static readonly Regex Placeholder = new(@"\{([a-z]+)\}", RegexOptions.CultureInvariant);
     private static readonly Regex EventLogName = new(@"\A[A-Za-z0-9 ._/-]{1,128}\z", RegexOptions.CultureInvariant);
 
-    public static object List() => All.Select(r => new
+    public static object List(string? name = null) => (name == null ? All : [Find(name)]).Select(r => new
     {
         name = r.Name,
         description = r.Description,

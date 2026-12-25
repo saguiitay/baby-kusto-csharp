@@ -51,10 +51,25 @@ internal static class Worker
         return request.Op switch
         {
             "query" => Query(request, session, limits, ct),
+            "schema" when request.Bindings.Count > 0 => Schemas(OpenBindings(request, session, limits, ct)),
             "profile" => Profile(request, session, limits, ct),
             "load" => await Load(request, session, limits, ct),
             _ => throw new ArgumentException($"Unknown worker op '{request.Op}'.")
         };
+    }
+
+    private static Dictionary<string, string[]> Schemas(Dictionary<string, SourceTable> tables) =>
+        tables.Values.ToDictionary(t => t.Name, t => t.Columns.Select(c => c.ToString()).ToArray());
+
+    private static Dictionary<string, SourceTable> OpenBindings(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
+    {
+        var tables = new Dictionary<string, SourceTable>(StringComparer.Ordinal);
+        foreach (var b in request.Bindings)
+        {
+            if (tables.ContainsKey(b.Name)) throw new ArgumentException($"Table {b.Name} is bound twice.");
+            tables[b.Name] = session.TryGet(b.Source, out _) ? session.OpenTable(b.Source, limits, ct).Rename(b.Name) : SourceCatalog.Open(SourceSpec.Parse(b.Source), b.Name, limits, ct);
+        }
+        return tables;
     }
 
     private static object Query(WorkerRequest request, Session session, Limits limits, CancellationToken ct)
@@ -63,13 +78,7 @@ internal static class Worker
         if (query.Length is 0 or > MaxQueryChars || query.StartsWith('.'))
             throw new ArgumentException($"Pass a tabular KQL query, or several separated by ';' (max {MaxQueryChars / 1024} KiB).");
 
-        var tables = new Dictionary<string, SourceTable>(StringComparer.Ordinal);
-        foreach (var b in request.Bindings)
-        {
-            if (tables.ContainsKey(b.Name)) throw new ArgumentException($"Table {b.Name} is bound twice.");
-            tables[b.Name] = session.TryGet(b.Source, out _) ? session.OpenTable(b.Source, limits, ct).Rename(b.Name) : SourceCatalog.Open(SourceSpec.Parse(b.Source), b.Name, limits, ct);
-        }
-
+        var tables = OpenBindings(request, session, limits, ct);
         var referenced = KustoCode.Parse(query).Syntax.GetDescendants<NameReference>().Select(n => n.SimpleName).ToHashSet(StringComparer.Ordinal);
         foreach (var name in referenced.Where(n => !tables.ContainsKey(n)))
         {
@@ -79,12 +88,11 @@ internal static class Worker
         if (tables.Count == 0)
             throw new ToolException("No table bound. Reference Processes or Perf, a session table, or bind Table=source.", new { sessionTables = session.Tables.Keys, sources = SourceCatalog.Kinds.Select(k => k.Form) });
 
-        var schemas = tables.Values.ToDictionary(t => t.Name, t => t.Columns.Select(c => c.ToString()).ToArray());
         var analyzed = KustoCode.ParseAndAnalyze(query, GlobalState.Default.WithDatabase(new DatabaseSymbol("db", tables.Values.Select(t => t.Type).ToArray())));
         var diagnostics = analyzed.GetDiagnostics().Where(d => d.Severity == "Error")
             .Select(d => new { position = d.Start, near = Near(query, d.Start), message = d.Message }).Take(5).ToArray();
         if (diagnostics.Length > 0)
-            throw new ToolException("Query is invalid.", new { diagnostics, tables = schemas, sessionTables = session.Tables.Keys.Where(k => !tables.ContainsKey(k)) });
+            throw new ToolException("Query is invalid.", new { diagnostics, tables = Schemas(tables), sessionTables = session.Tables.Keys.Where(k => !tables.ContainsKey(k)) });
 
         var engine = new BabyKustoEngine();
         foreach (var t in tables.Values) engine.AddGlobalTable(t);
@@ -130,19 +138,19 @@ internal static class Worker
         }
         catch (Exception ex) when (FindSource(ex) is { } source)
         {
-            throw new ToolException(source.Message, new { tables = schemas });
+            throw new ToolException(source.Message, new { tables = Schemas(tables) });
         }
         catch (Exception ex) when (Find<UnsupportedKqlException>(ex) is { } unsupported)
         {
             throw new ToolException(
                 $"BabyKusto doesn't support {unsupported.Construct}. Rewrite that part without changing what the query asks.{RewriteHint(unsupported.Construct)} `describe` lists the supported operators and functions.",
-                new { unsupported = unsupported.Construct, at = unsupported.QueryText, tables = schemas });
+                new { unsupported = unsupported.Construct, at = unsupported.QueryText, tables = Schemas(tables) });
         }
         catch (Exception ex) when (ex is not (ToolException or OperationCanceledException))
         {
             if (Environment.GetEnvironmentVariable("AGENT_KQL_DEBUG") == "1") Console.Error.WriteLine(ex);
             var inner = ex.GetBaseException();
-            throw new ToolException($"Query failed in BabyKusto: {inner.GetType().Name}: {inner.Message}", new { tables = schemas });
+            throw new ToolException($"Query failed in BabyKusto: {inner.GetType().Name}: {inner.Message}", new { tables = Schemas(tables) });
         }
 
         var warnings = new List<string>();

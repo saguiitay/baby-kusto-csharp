@@ -230,6 +230,18 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Schema_ReturnsOnlyBoundColumnNamesAndTypesWithoutScanningPastSample()
+    {
+        var csv = Write("columns.csv", "status\n200\n");
+        var jsonl = Write("columns.jsonl", string.Concat(Enumerable.Repeat("{\"service\":\"payments\"}\n", 1000)) + "invalid\n");
+        var request = new WorkerRequest { Op = "schema", Bindings = [new Binding("R", csv), new Binding("D", jsonl)] };
+        var json = JsonSerializer.SerializeToElement(await Worker.ExecuteAsync(request, CancellationToken.None), Json.Options);
+        json.GetProperty("R").EnumerateArray().Select(c => c.GetString()).Should().Equal("status:long");
+        json.GetProperty("D").EnumerateArray().Select(c => c.GetString()).Should().Equal("service:string");
+        json.EnumerateObject().Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task GitHistory_CountsCommitsOnceButSumsAllFileChanges()
     {
         var csv = Write("changes.csv", "commit,author,file,added,isMerge\na,Lee,x,3,false\na,Lee,y,4,false\nb,Kim,x,5,false\nc,Kim,,100,true\n");
