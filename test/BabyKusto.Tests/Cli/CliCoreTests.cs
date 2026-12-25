@@ -66,6 +66,42 @@ public sealed class CliCoreTests : IDisposable
     }
 
     [Fact]
+    public void Json_StreamsLargeObjectsAndPreservesNestedValuesAfterBufferReuse()
+    {
+        var text = new string('z', 140000);
+        var path = Write("large.json", "\uFEFF[ {\"a\":[\"first\"],\"n\":1}, {\"a\":[\"" + text + "\"],\"n\":2.5}, {\"a\":[],\"n\":null} ] ");
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+        var rows = table.Rows().ToArray();
+        rows.Length.Should().Be(3);
+        ((JsonArray)rows[0][0]!)[0]!.GetValue<string>().Should().Be("first");
+        ((JsonArray)rows[1][0]!)[0]!.GetValue<string>().Should().Be(text);
+        rows[0][1].Should().Be(1.0);
+        rows[2][1].Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("[{\"n\":1}")]
+    [InlineData("[{\"n\":")]
+    [InlineData("[{}] trailing")]
+    public void Json_RejectsIncompleteOrTrailingInput(string content)
+    {
+        var path = Write("broken.json", content);
+        Assert.ThrowsAny<JsonException>(() => TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue));
+    }
+
+    [Fact]
+    public void JsonLines_SkipsMalformedRecordsAndRetainsNestedValues()
+    {
+        var path = Write("values.jsonl", "{\"a\":1,\"flag\":true}\n\nnot json\n42\n{\"a\":{\"id\":7},\"flag\":false}\n");
+        var table = TabularSource.Open(SourceSpec.Parse(path), "T", long.MaxValue, long.MaxValue);
+        var rows = table.Rows().ToArray();
+        rows.Length.Should().Be(2);
+        ((JsonNode)rows[1][0]!)["id"]!.GetValue<int>().Should().Be(7);
+        table.Stats.Metadata["malformedRecords"].Should().Be(2L);
+        table.Stats.Metadata["inferredFromRecords"].Should().Be(2L);
+    }
+
+    [Fact]
     public void Json_InfersDynamicForNestedValues_AndRenamesHeaders()
     {
         var path = Write("a.json", """[{"id":1,"user name":"ann","tags":["x","y"],"meta":{"k":1}},{"id":2,"user name":"bob","tags":[],"meta":null}]""");

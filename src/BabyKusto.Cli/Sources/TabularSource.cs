@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -27,7 +29,6 @@ internal static partial class TabularSource
     private static partial Regex NonIdentifierChars { get; }
 
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = 64 };
-    private static readonly JsonSerializerOptions SerializerOptions = new() { MaxDepth = 64 };
 
     public static SourceTable Open(SourceSpec spec, string name, long maxRows, long maxBytes)
     {
@@ -60,16 +61,34 @@ internal static partial class TabularSource
         }
         else
         {
-            var sample = new List<IReadOnlyDictionary<string, object?>>();
-            foreach (var record in Records(format, path))
+            using var stream = OpenRead(path);
+            var types = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var record = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            sampled = 0;
+            var records = format switch
             {
-                foreach (var key in record.Keys)
-                    if (fields.Count < 64 && !fields.Contains(key)) fields.Add(key);
-                sample.Add(record);
-                if (sample.Count == SampleSize) break;
+                "jsonl" => ReadLines(stream, keepValues: false),
+                "json" => ReadArray(stream),
+                _ => throw new ArgumentException($"Unsupported tabular format {format}."),
+            };
+            foreach (var element in records)
+            {
+                if (element.ValueKind != JsonValueKind.Object) continue;
+                // A repeated property contributes only its last value to schema inference.
+                record.Clear();
+                foreach (var property in element.EnumerateObject()) record[property.Name] = property.Value;
+                foreach (var (key, value) in record)
+                {
+                    if (!types.TryGetValue(key, out var previous))
+                    {
+                        if (fields.Count == 64) continue;
+                        fields.Add(key);
+                    }
+                    types[key] = InferJsonType(previous, value);
+                }
+                if (++sampled == SampleSize) break;
             }
-            sampled = sample.Count;
-            columns = fields.Select(f => new ColumnDef(UniqueIdentifier(f, used), InferType(sample.Select(r => r.GetValueOrDefault(f))))).ToArray();
+            columns = fields.Select(f => new ColumnDef(UniqueIdentifier(f, used), types[f] ?? "string")).ToArray();
         }
         if (sampled == 0 || fields.Count == 0) throw new ArgumentException($"No records or fields found in {spec.Path}.");
 
@@ -160,23 +179,12 @@ internal static partial class TabularSource
 
             if (format == "jsonl")
             {
-                using var reader = new StreamReader(stream);
-                while (reader.ReadLine() is { } line)
+                foreach (var element in ReadLines(stream, keepDocuments))
                 {
                     if (OverLimit()) break;
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    JsonDocument doc;
-                    try { doc = JsonDocument.Parse(line, DocumentOptions); }
-                    catch (JsonException) { bad++; continue; }
-                    try
-                    {
-                        if (doc.RootElement.ValueKind != JsonValueKind.Object) { bad++; continue; }
-                        WriteObject(doc.RootElement, index);
-                    }
-                    finally
-                    {
-                        if (!keepDocuments) doc.Dispose();
-                    }
+                    if (element.ValueKind == JsonValueKind.Undefined) continue;
+                    if (element.ValueKind != JsonValueKind.Object) { bad++; continue; }
+                    WriteObject(element, index);
                     if (EndRow()) yield return Emit(entry);
                 }
                 if (bad > 0)
@@ -187,10 +195,9 @@ internal static partial class TabularSource
             }
             else
             {
-                foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream, SerializerOptions).ToBlockingEnumerable())
+                foreach (var element in ReadArray(stream))
                 {
                     if (OverLimit()) break;
-                    if (element.ValueKind != JsonValueKind.Object) throw new ArgumentException("JSON input must be an array of objects.");
                     WriteObject(element, index);
                     if (EndRow()) yield return Emit(entry);
                 }
@@ -334,47 +341,84 @@ internal static partial class TabularSource
         }
     }
 
-    private static IEnumerable<IReadOnlyDictionary<string, object?>> Records(string format, string path)
+    private static readonly JsonElement InvalidLine = JsonElement.Parse("null"u8);
+
+    private static IEnumerable<JsonElement> ReadLines(Stream stream, bool keepValues)
     {
-        using var stream = OpenRead(path);
-        switch (format)
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
         {
-            case "jsonl":
+            if (string.IsNullOrWhiteSpace(line))
             {
-                using var reader = new StreamReader(stream);
-                while (reader.ReadLine() is { } line)
-                {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    JsonElement element;
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(line, DocumentOptions);
-                        element = doc.RootElement.Clone();
-                    }
-                    catch (JsonException) { continue; }
-                    if (element.ValueKind == JsonValueKind.Object) yield return ToRecord(element);
-                }
-                break;
+                yield return default;
+                continue;
             }
-            case "json":
+            JsonDocument? document = null;
+            JsonElement element;
+            try
             {
-                foreach (var element in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(stream, SerializerOptions).ToBlockingEnumerable())
-                {
-                    if (element.ValueKind != JsonValueKind.Object) throw new ArgumentException("JSON input must be an array of objects.");
-                    yield return ToRecord(element);
-                }
-                break;
+                element = keepValues ? JsonElement.Parse(line, DocumentOptions)
+                    : (document = JsonDocument.Parse(line, DocumentOptions)).RootElement;
             }
-            default:
-                throw new ArgumentException($"Unsupported tabular format {format}.");
+            catch (JsonException) { element = InvalidLine; }
+            using (document) yield return element;
         }
     }
 
-    private static Dictionary<string, object?> ToRecord(JsonElement element)
+    private static IEnumerable<JsonElement> ReadArray(Stream stream)
     {
-        var record = new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var p in element.EnumerateObject()) record[p.Name] = p.Value;
-        return record;
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            int end = stream.ReadAtLeast(buffer, 3, throwOnEndOfStream: false);
+            int start = buffer.AsSpan(0, end).StartsWith(Encoding.UTF8.Preamble) ? 3 : 0;
+            var state = new JsonReaderState(new JsonReaderOptions { MaxDepth = DocumentOptions.MaxDepth });
+            bool final = false, opened = false, closed = false;
+            while (true)
+            {
+                var reader = new Utf8JsonReader(buffer.AsSpan(start, end - start), final, state);
+                JsonElement? item = null;
+                if (reader.Read())
+                {
+                    if (!opened && reader.TokenType == JsonTokenType.StartArray) opened = true;
+                    else if (opened && reader.TokenType == JsonTokenType.EndArray) closed = true;
+                    else if (opened && reader.TokenType == JsonTokenType.StartObject)
+                    {
+                        // Retry from before the separator if the object straddles two reads.
+                        if (!JsonElement.TryParseValue(ref reader, out item)) goto Refill;
+                    }
+                    else throw new ArgumentException("JSON input must be an array of objects.");
+                    start += (int)reader.BytesConsumed;
+                    state = reader.CurrentState;
+                    if (item.HasValue) yield return item.Value;
+                    continue;
+                }
+                if (final)
+                {
+                    if (!closed) throw new JsonException("Incomplete JSON array.");
+                    yield break;
+                }
+                start += (int)reader.BytesConsumed;
+                state = reader.CurrentState;
+
+            Refill:
+                if (final) throw new JsonException("Incomplete JSON object.");
+                if (end - start == buffer.Length)
+                {
+                    var larger = ArrayPool<byte>.Shared.Rent(checked(buffer.Length * 2));
+                    buffer.CopyTo(larger, 0);
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = larger;
+                }
+                else if (start > 0) buffer.AsSpan(start, end - start).CopyTo(buffer);
+                end -= start;
+                start = 0;
+                var read = stream.Read(buffer.AsSpan(end));
+                final = read == 0;
+                end += read;
+            }
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     public static string UniqueIdentifier(string field, HashSet<string> used)
@@ -387,26 +431,19 @@ internal static partial class TabularSource
         return candidate;
     }
 
-    public static string InferType(IEnumerable<object?> values)
+    private static string? InferJsonType(string? previous, JsonElement value)
     {
-        var present = values.Where(v => v is string { Length: > 0 } || v is JsonElement { ValueKind: not JsonValueKind.Null }).ToArray();
-        if (present.Length == 0) return "string";
-        if (present.All(v => v is string))
+        if (value.ValueKind == JsonValueKind.Null || previous == "dynamic") return previous;
+        var current = value.ValueKind switch
         {
-            var texts = present.Cast<string>().ToArray();
-            if (texts.All(t => long.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))) return "long";
-            if (texts.All(t => double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d))) return "real";
-            if (texts.All(t => bool.TryParse(t, out _))) return "bool";
-            if (texts.All(t => IsoDateTime.IsMatch(t))) return "datetime";
-            return "string";
-        }
-        var elements = present.OfType<JsonElement>().ToArray();
-        if (elements.Any(e => e.ValueKind is JsonValueKind.Object or JsonValueKind.Array)) return "dynamic";
-        if (elements.All(e => e.ValueKind == JsonValueKind.Number))
-            return elements.All(e => e.TryGetInt64(out _)) ? "long" : "real";
-        if (elements.All(e => e.ValueKind is JsonValueKind.True or JsonValueKind.False)) return "bool";
-        if (elements.All(e => e.ValueKind == JsonValueKind.String && IsoDateTime.IsMatch(e.GetString()!))) return "datetime";
-        return "string";
+            JsonValueKind.Object or JsonValueKind.Array => "dynamic",
+            JsonValueKind.Number => value.TryGetInt64(out _) ? "long" : "real",
+            JsonValueKind.True or JsonValueKind.False => "bool",
+            JsonValueKind.String when previous is null or "datetime" && IsoDateTime.IsMatch(value.GetString()!) => "datetime",
+            _ => "string",
+        };
+        if (previous == null || previous == current || current == "dynamic") return current;
+        return previous is "long" or "real" && current is "long" or "real" ? "real" : "string";
     }
 
     /// <summary>
