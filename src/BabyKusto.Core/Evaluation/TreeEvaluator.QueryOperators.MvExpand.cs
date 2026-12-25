@@ -91,6 +91,13 @@ namespace BabyKusto.Core.Evaluation
                 }
 
                 var items = new List<JsonNode?>[_expressions.Count];
+                for (int k = 0; k < items.Length; k++)
+                {
+                    items[k] = new List<JsonNode?>();
+                }
+                var indexBuilder = _node.ItemIndexColumnIndex >= 0
+                    ? (ColumnBuilder<long?>)builders[_node.ItemIndexColumnIndex]
+                    : null;
                 for (int row = 0; row < chunk.RowCount; row++)
                 {
                     int count = 0;
@@ -102,11 +109,10 @@ namespace BabyKusto.Core.Evaluation
                             ScalarResult scalar => scalar.Value,
                             _ => throw new InvalidOperationException($"Unexpected mv-expand expression result: {expanded[k]}."),
                         };
-                        items[k] = GetItems((JsonNode?)value, _node.BagExpansionAsArray);
+                        GetItems((JsonNode?)value, items[k]);
                         count = Math.Max(count, items[k].Count);
                     }
 
-                    count = Math.Min(count, _rowLimit);
                     for (int j = 0; j < count; j++)
                     {
                         for (int c = 0; c < builders.Length; c++)
@@ -114,7 +120,7 @@ namespace BabyKusto.Core.Evaluation
                             var passThroughIndex = _node.PassThroughColumnIndexes[c];
                             if (passThroughIndex >= 0)
                             {
-                                builders[c].Add(chunk.Columns[passThroughIndex].GetValue(row));
+                                chunk.Columns[passThroughIndex].AppendTo(builders[c], row);
                             }
                         }
 
@@ -124,10 +130,7 @@ namespace BabyKusto.Core.Evaluation
                             builders[_node.ExpandedColumnIndexes[k]].Add(ConvertItem(item, targetTypes[k]));
                         }
 
-                        if (_node.ItemIndexColumnIndex >= 0)
-                        {
-                            builders[_node.ItemIndexColumnIndex].Add((long?)j);
-                        }
+                        indexBuilder?.Add(j);
                     }
                 }
 
@@ -140,9 +143,10 @@ namespace BabyKusto.Core.Evaluation
                 return (default, new TableChunk(this, columns), false);
             }
 
-            private static List<JsonNode?> GetItems(JsonNode? value, bool bagExpansionAsArray)
+            private void GetItems(JsonNode? value, List<JsonNode?> result)
             {
-                var result = new List<JsonNode?>();
+                result.Clear();
+                if (_rowLimit == 0) return;
                 switch (value)
                 {
                     case null:
@@ -150,15 +154,16 @@ namespace BabyKusto.Core.Evaluation
                         result.Add(null);
                         break;
                     case JsonArray array:
-                        foreach (var element in array)
+                        var count = Math.Min(array.Count, _rowLimit);
+                        for (int i = 0; i < count; i++)
                         {
-                            result.Add(element?.DeepClone());
+                            result.Add(array[i]?.DeepClone());
                         }
                         break;
                     case JsonObject obj:
                         foreach (var property in obj)
                         {
-                            if (bagExpansionAsArray)
+                            if (_node.BagExpansionAsArray)
                             {
                                 result.Add(new JsonArray(JsonValue.Create(property.Key), property.Value?.DeepClone()));
                             }
@@ -166,6 +171,7 @@ namespace BabyKusto.Core.Evaluation
                             {
                                 result.Add(new JsonObject { [property.Key] = property.Value?.DeepClone() });
                             }
+                            if (result.Count == _rowLimit) break;
                         }
                         break;
                     default:
@@ -173,7 +179,6 @@ namespace BabyKusto.Core.Evaluation
                         break;
                 }
 
-                return result;
             }
 
             private static object? ConvertItem(JsonNode? item, TypeSymbol targetType)

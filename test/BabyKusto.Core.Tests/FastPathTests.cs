@@ -3,6 +3,8 @@
 
 using System.Diagnostics;
 using System.Linq;
+using System.Text.Json.Nodes;
+using Kusto.Language.Symbols;
 using BabyKusto.Core;
 using BabyKusto.Core.Evaluation;
 using BabyKusto.Core.Extensions;
@@ -14,6 +16,23 @@ namespace KustoExecutionEngine.Core.Tests
     /// <summary>Covers the typed fast paths, so they keep the semantics of the general paths they bypass.</summary>
     public class FastPathTests
     {
+        [Fact]
+        public void MvExpand_LimitDoesNotCloneDiscardedItems()
+        {
+            var array = new JsonArray(1);
+            for (int i = 0; i < 10000; i++) array.Add(new JsonObject { ["n"] = i });
+            var engine = new BabyKustoEngine();
+            engine.AddGlobalTable(new InMemoryTableSource(new TableSymbol("T", new ColumnSymbol("a", ScalarTypes.Dynamic)),
+                [Column.Create(ScalarTypes.Dynamic, new JsonNode[] { array })]));
+            var result = Assert.IsType<TabularResult>(engine.Evaluate("T | mv-expand a limit 1"));
+            var before = System.GC.GetAllocatedBytesForCurrentThread();
+            var chunk = result.Value.GetData().Single();
+            var allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+            chunk.RowCount.Should().Be(1);
+            chunk.Columns[0].GetValue(0)!.ToString().Should().Be("1");
+            allocated.Should().BeLessThan(256 * 1024);
+        }
+
         [Fact]
         public void Join_MultiKey_KeepsLeftMajorOrderAcrossChunks()
         {
