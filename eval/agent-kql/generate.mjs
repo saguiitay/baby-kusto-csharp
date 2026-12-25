@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { scenarios } from './scenarios.mjs';
+import { scenarios, variantNames } from './scenarios.mjs';
 
 const root = path.resolve(process.argv[2] ?? path.join(os.tmpdir(), 'akql-eval'));
 if (fs.existsSync(root) && fs.readdirSync(root).length) throw new Error(`Use an empty evaluation directory: ${root}`);
@@ -663,7 +663,7 @@ for (const s of scenarios) {
   fs.mkdirSync(dir, { recursive: true });
   const started = Date.now();
   answers[s.id] = generators[s.id](dir);
-  for (const variant of ['baseline', 'tool']) fs.writeFileSync(path.join(root, 'prompts', `${s.id}.${variant}.md`), s.prompt({ variant, dataDir: dir, outFile: path.join(root, 'out', `${s.id}.${variant}.json`) }));
+  for (const variant of variantNames) fs.writeFileSync(path.join(root, 'prompts', `${s.id}.${variant}.md`), s.prompt({ variant, dataDir: dir, outFile: path.join(root, 'out', `${s.id}.${variant}.json`) }));
   console.log(`${s.id}: ${((Date.now() - started) / 1000).toFixed(1)}s`);
 }
 fs.writeFileSync(path.join(root, 'key', 'answers.json'), JSON.stringify(answers, null, 2));

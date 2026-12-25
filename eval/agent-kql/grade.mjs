@@ -38,9 +38,11 @@ function gradeAgents() {
   const timings = process.argv[3] ? JSON.parse(fs.readFileSync(process.argv[3], 'utf8')) : {};
   const rows = [], details = [];
   const blank = () => ({ score: 0, max: 0, seconds: 0, commands: 0, runs: 0, inputTokens: 0, outputTokens: 0, cost: 0 });
-  const totals = { baseline: blank(), tool: blank() };
+  const variants = ['baseline', 'tool'];
+  if (fs.existsSync(path.join(root, 'prompts', `${Object.keys(key)[0]}.optional.md`))) variants.push('optional');
+  const totals = Object.fromEntries(variants.map(v => [v, blank()]));
   for (const [id, spec] of Object.entries(key)) {
-    for (const variant of ['baseline', 'tool']) {
+    for (const variant of variants) {
       const file = path.join(root, 'out', `${id}.${variant}.json`);
       let answer = null;
       try { answer = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* missing or invalid answer scores zero */ }

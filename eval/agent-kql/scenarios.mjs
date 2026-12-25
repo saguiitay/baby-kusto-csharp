@@ -1,5 +1,4 @@
-// Scenario prompts for the agent-kql evaluation. Each scenario is run twice:
-// "baseline" (shell and scripting only) and "tool" (agent-kql plus its skill).
+// Scenario prompts share the same task and grading contract across variants.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,37 +6,40 @@ import { fileURLToPath } from 'node:url';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 // Prefer the precompiled (ReadyToRun) publish output; AKQL_EXE overrides both.
 const published = path.join(repo, 'src', 'BabyKusto.Cli', 'bin', 'publish', 'BabyKusto.Cli.exe');
-const exe = process.env.AKQL_EXE ?? (fs.existsSync(published) ? published : path.join(repo, 'src', 'BabyKusto.Cli', 'bin', 'Release', 'net10.0', 'BabyKusto.Cli.exe'));
-const skill = path.join(repo, '.github', 'skills', 'agent-kql', 'SKILL.md');
+export const exe = process.env.AKQL_EXE ?? (fs.existsSync(published) ? published : path.join(repo, 'src', 'BabyKusto.Cli', 'bin', 'Release', 'net10.0', 'BabyKusto.Cli.exe'));
+export const skill = path.join(repo, '.github', 'skills', 'agent-kql', 'SKILL.md');
 
 const variants = {
   baseline: () => `## Tools
 Use PowerShell, Node.js, git and other standard command-line tools. Do NOT use agent-kql, BabyKusto.Cli.exe, or any other KQL engine.`,
-  tool: (id) => `## Tools
+  tool: (id, guide) => `## Tools
 Use agent-kql for the data analysis. It is installed at:
   ${exe}
-(the docs call it \`agent-kql\`). Read its skill first: ${skill}
+(the docs call it \`agent-kql\`). Read its skill first: ${guide}
 Pass \`--session eval-${id}\` to every agent-kql command so you don't clash with other agents.
 Use the shell only to list files, run agent-kql and write the answer file; don't parse or aggregate the data with other scripts.`,
+  optional: (id, guide) => `## Tools
+Choose standard shell tools (PowerShell, Node.js, git), agent-kql, or a combination. There is no preference.
+If using agent-kql, read ${guide} and invoke ${exe} with \`--session eval-${id}\`.`,
 };
+export const variantNames = Object.keys(variants);
 
-const frame = ({ id, variant, dataDir, outFile, task, schema }) => `# Data analysis task: ${id}
+const frame = ({ id, variant, dataDir, outFile, task, schema, guide = skill }) => `# Data analysis task: ${id}
 
 ${task.replace(/\{dir\}/g, dataDir)}
 
-${variants[variant](id)}
+${variants[variant](id, guide)}
 
 ## Rules
-- Only read files under ${dataDir}. Don't modify them, and don't look anywhere else under its parent folders.
+- Only read data under ${dataDir}. Don't modify it. Apart from the tools and guide listed above, don't inspect other files.
 - Accuracy matters more than speed: a wrong answer is worse than a slow one. Check your work.
 - Write your answer as JSON to ${outFile} with exactly these keys:
 ${schema}
-  "commandsRun": number of shell commands you executed,
   "notes": short caveats or assumptions (string)
 - Then reply with one line: "done".
 `;
 
-const scenario = (id, task, schema) => ({ id, prompt: ({ variant, dataDir, outFile }) => frame({ id, variant, dataDir, outFile, task, schema }) });
+const scenario = (id, task, schema) => ({ id, prompt: options => frame({ ...options, id, task, schema }) });
 
 export const scenarios = [
   scenario('incident-logs',
