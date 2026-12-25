@@ -37,6 +37,19 @@ b; (null); True; False; True; False; False; True
         }
 
         [Fact]
+        public void DatetimeLiterals_WithZoneSuffix_AreUtc()
+        {
+            Test(@"
+datatable(t: datetime) [ datetime(2026-10-01) ]
+| project a = t == datetime(2026-10-01T00:00:00Z), b = t == datetime(2026-10-01T02:00:00+02:00), c = t >= datetime(2026-10-01T00:00:00.000Z)
+", @"
+a:bool; b:bool; c:bool
+------------------
+True; True; True
+");
+        }
+
+        [Fact]
         public void Between_NumbersAndDatetimeWithTimespan()
         {
             Test(@"

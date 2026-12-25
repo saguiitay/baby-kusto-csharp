@@ -50,7 +50,14 @@ namespace BabyKusto.Core.InternalRepresentation
 
         public override IRNode VisitLiteralExpression(LiteralExpression node)
         {
-            return new IRLiteralExpressionNode(node.LiteralValue, node.ResultType);
+            var value = node.LiteralValue;
+            // Kusto datetimes are UTC; the parser returns local time for literals with an offset or 'Z'.
+            if (value is DateTime { Kind: DateTimeKind.Local } dt)
+            {
+                value = DateTime.SpecifyKind(dt.ToUniversalTime(), DateTimeKind.Unspecified);
+            }
+
+            return new IRLiteralExpressionNode(value, node.ResultType);
         }
 
         public override IRNode VisitDynamicExpression(DynamicExpression node)
